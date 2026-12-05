@@ -48,7 +48,21 @@ const ERROR_MESSAGES: Record<string, string> = {
   network: '音声認識に接続できませんでした。ネットワークを確認してください。',
 };
 
-export function VoiceInput({ onResult, autoStart = false }: { onResult: (text: string) => void; autoStart?: boolean }) {
+export function VoiceInput({
+  onResult,
+  autoStart = false,
+  continuous = false,
+  example = '例「昨日コンビニでおにぎり 500 円、カードで」',
+  keepTranscript = true,
+}: {
+  onResult: (text: string) => void;
+  autoStart?: boolean;
+  /** 間をあけても聞き続け、終了ボタンを押すまで続ける（レシート 1 枚分を続けて話すとき） */
+  continuous?: boolean;
+  example?: string;
+  /** 聞き終わったあとも聞き取った文を表示しておくか（別の場所に表示するなら false） */
+  keepTranscript?: boolean;
+}) {
   const Recognition = getSpeechRecognition();
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   const [listening, setListening] = useState(false);
@@ -65,7 +79,7 @@ export function VoiceInput({ onResult, autoStart = false }: { onResult: (text: s
     const r = new Recognition();
     r.lang = 'ja-JP';
     r.interimResults = true;
-    r.continuous = false;
+    r.continuous = continuous;
     let finalText = '';
     r.onresult = (event) => {
       let interim = '';
@@ -126,12 +140,12 @@ export function VoiceInput({ onResult, autoStart = false }: { onResult: (text: s
         accessibilityRole="button"
         accessibilityLabel={listening ? '音声入力を終える' : '話して入力'}
       >
-        <Text style={styles.buttonText}>{listening ? '■ 聞き取り中…（タップで終了）' : '🎤 話して入力'}</Text>
+        <Text style={styles.buttonText}>
+          {listening ? (continuous ? '■ 話し終えたらタップ' : '■ 聞き取り中…（タップで終了）') : '🎤 話して入力'}
+        </Text>
       </Pressable>
-      {transcript ? <Text style={styles.transcript}>「{transcript}」</Text> : null}
-      {!transcript && !listening && !error ? (
-        <Text style={styles.hint}>例「昨日コンビニでおにぎり 500 円、カードで」</Text>
-      ) : null}
+      {transcript && (listening || keepTranscript) ? <Text style={styles.transcript}>「{transcript}」</Text> : null}
+      {!transcript && !listening && !error ? <Text style={styles.hint}>{example}</Text> : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
     </View>
   );

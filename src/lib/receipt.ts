@@ -367,6 +367,15 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   qr: 'QR決済',
 };
 
+/** 「クレジット（VISA）末尾 1234」のような支払いの説明。何も分からなければ null */
+export function describePayment(payment: PaymentInfo): string | null {
+  if (!payment.method && !payment.cardLast4) return null;
+  const method = payment.method ? PAYMENT_METHOD_LABELS[payment.method] : 'カード';
+  const brand = payment.brand ? `（${payment.brand}）` : '';
+  const card = payment.cardLast4 ? ` 末尾 ${payment.cardLast4}` : '';
+  return `${method}${brand}${card}`;
+}
+
 /**
  * 支払いの情報から、どの口座で払ったかを選ぶ。
  * 1. カードの下4桁が登録されている口座

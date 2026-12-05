@@ -31,7 +31,7 @@ const KANJI_DIGITS: Record<string, number> = {
   九: 9,
 };
 const SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
-const NUMBER_CHARS = '0-9,〇零一二三四五六七八九十百千万';
+export const NUMBER_CHARS = '0-9,〇零一二三四五六七八九十百千万';
 
 /** 「1200」「1,200」「千二百」「1万2千」「3万」などを数にする。読めなければ null */
 export function parseJapaneseNumber(input: string): number | null {
@@ -78,7 +78,7 @@ function findAmount(text: string): { amount: number; phrase: string } | null {
 }
 
 /** 「今日・昨日・おととい・3日・11月5日」など。今日より先の日付にはしない */
-function findDate(text: string, today: string): { date: string; phrase: string } | null {
+export function findSpokenDate(text: string, today: string): { date: string; phrase: string } | null {
   const relative: [RegExp, number][] = [
     [/一昨日|おととい/, -2],
     [/昨日|きのう/, -1],
@@ -180,11 +180,29 @@ const VOICE_CATEGORY_RULES: { categoryId: string; words: string[] }[] = [
       'おにぎり',
       'パン',
       '食費',
+      // 店の略称（話すときによく使う）
+      'スタバ',
+      'マック',
+      'マクド',
+      'ファミマ',
+      'セブン',
+      'ミスド',
+      // 食べ物・飲み物
+      'ラテ',
+      'お茶',
+      '牛乳',
+      '野菜',
+      'キャベツ',
+      '肉',
+      '魚',
+      '卵',
+      'からあげ',
+      'お惣菜',
     ],
   },
 ];
 
-function findCategoryId(text: string, kind: TransactionKind, categories: Category[]): string | null {
+export function findCategoryId(text: string, kind: TransactionKind, categories: Category[]): string | null {
   const candidates = categories.filter((c) => c.kind === kind);
   // 1. カテゴリ名そのもの（長い名前を優先：「その他収入」と「その他」など）
   const byName = [...candidates].sort((a, b) => b.name.length - a.name.length).find((c) => text.includes(c.name));
@@ -234,7 +252,7 @@ export function parseVoiceInput(
   const text = spoken.normalize('NFKC').trim();
   const kind: TransactionKind = INCOME_WORDS.some((w) => text.includes(w)) ? 'income' : 'expense';
   const amount = findAmount(text);
-  const date = findDate(text, today);
+  const date = findSpokenDate(text, today);
   const account = findAccount(text, accounts);
   const categoryId = findCategoryId(text, kind, categories);
   return {

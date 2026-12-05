@@ -6,18 +6,17 @@ import { useData } from '@/data/DataProvider';
 import { formatDate, today } from '@/lib/date';
 import { formatYen } from '@/lib/money';
 import { disposeOcr, recognize, type OcrProgress } from '@/lib/ocr';
-import { saveAccount } from '@/data/repo';
 import {
   buildMemo,
+  describePayment,
   guessCategoryId,
   matchPaymentAccount,
   parseReceiptParts,
-  PAYMENT_METHOD_LABELS,
-  type PaymentInfo,
   type ReceiptPhotos,
 } from '@/lib/receipt';
 import type { Account, TransactionInput } from '@/types';
-import { Button, Card, Chip, ChipRow, ProgressBar, Screen } from '@/ui/components';
+import { CardRegisterPrompt } from '@/ui/CardRegisterPrompt';
+import { Button, Card, ProgressBar, Screen } from '@/ui/components';
 import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
 import { colors, spacing } from '@/ui/theme';
 
@@ -58,15 +57,6 @@ const EMPTY_STEPS: Record<StepKey, StepState> = {
   total: { status: 'empty' },
   payment: { status: 'empty' },
 };
-
-/** 「クレジット（VISA）末尾 1234」のような支払いの説明 */
-function describePayment(payment: PaymentInfo): string | null {
-  if (!payment.method && !payment.cardLast4) return null;
-  const method = payment.method ? PAYMENT_METHOD_LABELS[payment.method] : 'カード';
-  const brand = payment.brand ? `（${payment.brand}）` : '';
-  const card = payment.cardLast4 ? ` 末尾 ${payment.cardLast4}` : '';
-  return `${method}${brand}${card}`;
-}
 
 /** 1 枚分の読み取り結果を短い文で表す（読めなければ null） */
 function summaryOf(key: StepKey, text: string, accounts: Account[]): string | null {
@@ -157,15 +147,6 @@ export default function ReceiptScreen() {
     accountId: matchPaymentAccount(result.payment, accounts) ?? base.accountId,
   };
   // カード番号は読めたが、どの口座にも登録されていないとき
-  const unregisteredCard =
-    result.payment.cardLast4 && !accounts.some((a) => a.cardLast4 === result.payment.cardLast4)
-      ? result.payment.cardLast4
-      : null;
-
-  function registerCard(account: Account, last4: string) {
-    saveAccount({ ...account, cardLast4: last4 });
-    setFormKey((k) => k + 1);
-  }
 
   function done() {
     if (router.canGoBack()) router.back();
@@ -193,24 +174,7 @@ export default function ReceiptScreen() {
         );
       })}
 
-      {unregisteredCard ? (
-        <Card>
-          <Text style={styles.stepTitle}>カード 末尾 {unregisteredCard} はどの口座ですか？</Text>
-          <Text style={styles.hint}>
-            選ぶと口座にこの番号を登録し、次からは自動で選びます（資産タブの口座の編集で変えられます）。
-          </Text>
-          <ChipRow>
-            {accounts
-              .filter((a) => a.type !== 'cash')
-              .map((a) => (
-                <Chip key={a.id} label={a.name} selected={false} onPress={() => registerCard(a, unregisteredCard)} />
-              ))}
-          </ChipRow>
-          {accounts.every((a) => a.type === 'cash') ? (
-            <Text style={styles.hint}>カードの口座がまだありません。資産タブで口座を追加してください。</Text>
-          ) : null}
-        </Card>
-      ) : null}
+      <CardRegisterPrompt last4={result.payment.cardLast4} onRegistered={() => setFormKey((k) => k + 1)} />
 
       <Text style={styles.note}>画像はこの端末の中だけで処理され、外部には送信されず、保存もされません。</Text>
 
