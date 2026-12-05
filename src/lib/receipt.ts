@@ -158,6 +158,90 @@ export function parseReceipt(text: string, today: string): ReceiptFields {
   return { amount: findTotal(lines), date: findDate(lines, today), storeName: findStoreName(lines) };
 }
 
+export interface ReceiptItem {
+  name: string;
+  price: number;
+}
+
+/** 品目の行ではないもの（合計・税・お預りなど、または店の情報） */
+const NOT_ITEM_KEYWORDS = [...TOTAL_KEYWORDS, ...SUBTOTAL_KEYWORDS, '税', '現金', 'クレジット', '電子マネー', 'TEL'];
+
+/** 品名の前後につく商品コード・軽減税率の印・個数などを取り除く */
+function cleanItemName(name: string): string {
+  return name
+    .replace(/^[\s\d\-*#・.※★軽]+(?=\D)/, '')
+    .replace(/[\s¥@]*$/, '')
+    .replace(/\s*[x×X*]\s*\d+$/, '')
+    .replace(/\s*\d+\s*(個|点|コ|本|袋)$/, '')
+    .replace(/[\s※*軽]+$/, '')
+    .trim();
+}
+
+/** 「品名 ... ¥値段」の行から品目を取り出す（最大 10 件、同じ品名はまとめる） */
+export function findItems(lines: string[]): ReceiptItem[] {
+  const items: ReceiptItem[] = [];
+  for (const line of lines) {
+    const c = compact(line);
+    if (NOT_ITEM_KEYWORDS.some((k) => c.includes(k)) || isExcluded(line)) continue;
+    const m = line.match(/^(.*?)[\s¥]*(\d{1,3}(?:,\d{3})+|\d+)\s*円?\s*$/);
+    if (!m) continue;
+    const price = Number(m[2].replace(/,/g, ''));
+    const name = cleanItemName(m[1]);
+    // 個数だけの行（「2個 x 単158」）や数字だけの行は品目にしない。「卵」「米」のような1文字の品名は残す
+    const rest = name.replace(/[個点単]/g, '');
+    const japanese = rest.match(/[぀-ヿ一-鿿]/g)?.length ?? 0;
+    const latin = rest.match(/[A-Za-z]/g)?.length ?? 0;
+    if ((japanese < 1 && latin < 2) || price <= 0 || price > MAX_AMOUNT) continue;
+    if (!items.some((i) => i.name === name)) items.push({ name, price });
+    if (items.length >= 10) break;
+  }
+  return items;
+}
+
+/** メモ用に「店名：品目1、品目2…」を作る。長いときは入るだけ並べて「ほか N 点」 */
+export function buildMemo(storeName: string | null, items: string[], maxLength = 80): string {
+  const head = storeName ? `${storeName}：` : '';
+  if (items.length === 0) return storeName ?? '';
+  for (let count = items.length; count > 0; count--) {
+    const rest = items.length - count;
+    const body = items.slice(0, count).join('、') + (rest > 0 ? `ほか${rest}点` : '');
+    if ((head + body).length <= maxLength || count === 1) return head + body;
+  }
+  return head;
+}
+
+export interface ReceiptPhotos {
+  /** お店の名前（と日付）を写した写真の文字 */
+  store?: string;
+  /** 品目と値段を写した写真の文字 */
+  items?: string;
+  /** 合計の行を写した写真の文字 */
+  total?: string;
+}
+
+export interface ReceiptPartsResult extends ReceiptFields {
+  items: ReceiptItem[];
+}
+
+/** 部分ごとに撮った写真の文字を合わせて、合計額・日付・店名・品目を出す */
+export function parseReceiptParts(photos: ReceiptPhotos, today: string): ReceiptPartsResult {
+  const storeLines = linesOf(photos.store ?? '');
+  const itemLines = linesOf(photos.items ?? '');
+  const totalLines = linesOf(photos.total ?? '');
+  const items = findItems(itemLines);
+  // 合計は合計の写真から。なければ品目の写真の「合計」の行、それもなければ品目の値段の合計
+  const amount =
+    findTotal(totalLines) ??
+    amountForKeywords(itemLines, TOTAL_KEYWORDS) ??
+    (items.length > 0 ? items.reduce((sum, i) => sum + i.price, 0) : null);
+  return {
+    amount,
+    date: findDate([...storeLines, ...totalLines, ...itemLines], today),
+    storeName: findStoreName(storeLines),
+    items,
+  };
+}
+
 /** キーワード → 既定のカテゴリ ID。上から順に調べる（調剤薬局は「医療」、ほかの薬局は「日用品」など） */
 const CATEGORY_RULES: { categoryId: string; keywords: string[] }[] = [
   { categoryId: 'medical', keywords: ['病院', 'クリニック', '医院', '歯科', '調剤', '処方', '診療'] },

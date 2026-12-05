@@ -1,62 +1,126 @@
 import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text } from 'react-native';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
-import { today } from '@/lib/date';
-import { recognizeReceipt, type OcrProgress } from '@/lib/ocr';
-import { guessCategoryId, parseReceipt } from '@/lib/receipt';
+import { formatDate, today } from '@/lib/date';
+import { formatYen } from '@/lib/money';
+import { disposeOcr, recognize, type OcrProgress } from '@/lib/ocr';
+import { buildMemo, guessCategoryId, parseReceiptParts, type ReceiptPhotos } from '@/lib/receipt';
 import type { TransactionInput } from '@/types';
 import { Button, Card, ProgressBar, Screen } from '@/ui/components';
 import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
 import { colors, spacing } from '@/ui/theme';
 
-type State =
-  | { phase: 'idle' }
-  | { phase: 'reading'; progress: OcrProgress }
-  | { phase: 'done'; text: string; initial: TransactionInput; missing: string[] }
-  | { phase: 'error'; message: string };
+type StepKey = keyof Required<ReceiptPhotos>;
 
-/** レシートの写真から合計額・日付・店名・カテゴリを読み取り、入力フォームに入れる */
+const STEPS: { key: StepKey; title: string; hint: string }[] = [
+  {
+    key: 'store',
+    title: '① お店の名前',
+    hint: 'レシート上部の店名のあたりを、画面いっぱいになるくらい近づけて撮ってください（日付も入るとなお良い）。',
+  },
+  {
+    key: 'items',
+    title: '② 買った物',
+    hint: '品名と値段が並んでいる部分を近づけて撮ってください。長いレシートは見えている範囲だけで大丈夫です。',
+  },
+  {
+    key: 'total',
+    title: '③ 合計金額',
+    hint: '「合計」の行が大きく写るように近づけて撮ってください。',
+  },
+];
+
+type StepState =
+  | { status: 'empty' }
+  | { status: 'reading'; imageUrl: string; progress: OcrProgress }
+  | { status: 'done'; imageUrl: string; text: string }
+  | { status: 'error'; imageUrl: string; message: string };
+
+const EMPTY_STEPS: Record<StepKey, StepState> = {
+  store: { status: 'empty' },
+  items: { status: 'empty' },
+  total: { status: 'empty' },
+};
+
+/** 1 枚分の読み取り結果を短い文で表す（読めなければ null） */
+function summaryOf(key: StepKey, text: string): string | null {
+  const result = parseReceiptParts({ [key]: text }, today());
+  if (key === 'store') {
+    const parts = [result.storeName && `店名：${result.storeName}`, result.date && `日付：${formatDate(result.date)}`];
+    return parts.filter(Boolean).join('／') || null;
+  }
+  if (key === 'items') {
+    return result.items.length > 0 ? result.items.map((i) => `${i.name} ${formatYen(i.price)}`).join('、') : null;
+  }
+  return result.amount !== null ? `合計：${formatYen(result.amount)}` : null;
+}
+
+/**
+ * レシートを「お店の名前」「買った物」「合計金額」の 3 か所に分けて近づけて撮り、
+ * それぞれ読み取った結果を合わせて入力フォームに入れる。どれかを飛ばしてもよい。
+ */
 export default function ReceiptScreen() {
   const { categories, settings } = useData();
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [state, setState] = useState<State>({ phase: 'idle' });
-  const [showText, setShowText] = useState(false);
-  // 読み取りのたびにフォームを作り直して初期値を反映する
+  const [steps, setSteps] = useState(EMPTY_STEPS);
+  // 読み取り結果が変わるたびにフォームを作り直して初期値を入れ直す
   const [formKey, setFormKey] = useState(0);
+  const imageUrls = useRef(new Set<string>());
 
-  // 前の画像のプレビュー用 URL を解放する
+  // 画面を離れるときに文字認識のワーカーとプレビュー画像を片付ける
   useEffect(() => {
-    if (!imageUrl) return;
-    return () => URL.revokeObjectURL(imageUrl);
-  }, [imageUrl]);
+    const urls = imageUrls.current;
+    return () => {
+      disposeOcr();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
 
-  async function read(file: File) {
-    setImageUrl(URL.createObjectURL(file));
-    setShowText(false);
-    setState({ phase: 'reading', progress: { label: '画像を準備中', ratio: 0 } });
-    try {
-      const text = await recognizeReceipt(file, (progress) => setState({ phase: 'reading', progress }));
-      const fields = parseReceipt(text, today());
-      const base = emptyTransaction('expense', settings.defaultAccountId);
-      const initial: TransactionInput = {
-        ...base,
-        amount: fields.amount ?? 0,
-        date: fields.date ?? base.date,
-        memo: fields.storeName ?? '',
-        categoryId: guessCategoryId(text, categories),
-      };
-      const missing = [fields.amount === null && '金額', fields.date === null && '日付'].filter(
-        (m): m is string => !!m,
-      );
-      setFormKey((k) => k + 1);
-      setState({ phase: 'done', text, initial, missing });
-    } catch (error) {
-      setState({ phase: 'error', message: String((error as Error)?.message ?? error) });
-    }
+  const reading = Object.values(steps).some((s) => s.status === 'reading');
+
+  function setStep(key: StepKey, state: StepState) {
+    setSteps((current) => {
+      const previous = current[key];
+      if ('imageUrl' in previous && previous.imageUrl !== ('imageUrl' in state ? state.imageUrl : null)) {
+        URL.revokeObjectURL(previous.imageUrl);
+        imageUrls.current.delete(previous.imageUrl);
+      }
+      return { ...current, [key]: state };
+    });
   }
+
+  async function read(key: StepKey, file: File) {
+    const imageUrl = URL.createObjectURL(file);
+    imageUrls.current.add(imageUrl);
+    setStep(key, { status: 'reading', imageUrl, progress: { label: '画像を準備中', ratio: 0 } });
+    try {
+      const text = await recognize(file, (progress) => setStep(key, { status: 'reading', imageUrl, progress }));
+      setStep(key, { status: 'done', imageUrl, text });
+    } catch (error) {
+      setStep(key, { status: 'error', imageUrl, message: String((error as Error)?.message ?? error) });
+    }
+    setFormKey((k) => k + 1);
+  }
+
+  const texts: ReceiptPhotos = {};
+  for (const { key } of STEPS) {
+    const step = steps[key];
+    if (step.status === 'done') texts[key] = step.text;
+  }
+  const hasResult = Object.keys(texts).length > 0;
+  const result = parseReceiptParts(texts, today());
+  const base = emptyTransaction('expense', settings.defaultAccountId);
+  const initial: TransactionInput = {
+    ...base,
+    amount: result.amount ?? 0,
+    date: result.date ?? base.date,
+    memo: buildMemo(
+      result.storeName,
+      result.items.map((i) => i.name),
+    ),
+    categoryId: guessCategoryId([texts.store, texts.items].filter(Boolean).join('\n'), categories),
+  };
 
   function done() {
     if (router.canGoBack()) router.back();
@@ -65,78 +129,164 @@ export default function ReceiptScreen() {
 
   return (
     <Screen>
-      <Card>
-        <Text style={styles.caption}>
-          レシートを明るい場所で真上から撮ると、合計額・日付・店名・カテゴリを読み取って入力欄に入れます。保存する前に内容を確認してください。
-        </Text>
-        <Button
-          title={state.phase === 'idle' ? '写真を撮る / 画像を選ぶ' : '別の画像を読み取る'}
-          variant={state.phase === 'idle' ? 'primary' : 'secondary'}
-          onPress={() => fileInput.current?.click()}
-          disabled={state.phase === 'reading'}
-        />
-        <input
-          ref={fileInput}
-          type="file"
-          accept="image/*"
-          aria-label="レシートの画像"
-          style={{ display: 'none' }}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (file) read(file);
-          }}
-        />
-        <Text style={styles.note}>画像はこの端末の中だけで処理され、外部には送信されません。</Text>
-      </Card>
+      <Text style={styles.intro}>
+        レシートを 3
+        か所に分けて、それぞれ近づけて撮ると正確に読めます。どれかを飛ばしても大丈夫です。明るい場所で、影が入らないように撮ってください。
+      </Text>
 
-      {imageUrl ? <Image source={{ uri: imageUrl }} style={styles.preview} resizeMode="contain" /> : null}
+      {STEPS.map((step) => {
+        const state = steps[step.key];
+        return (
+          <StepCard
+            key={step.key}
+            title={step.title}
+            hint={step.hint}
+            state={state}
+            summary={state.status === 'done' ? summaryOf(step.key, state.text) : null}
+            disabled={reading}
+            onFile={(file) => read(step.key, file)}
+          />
+        );
+      })}
 
-      {state.phase === 'reading' ? (
-        <Card>
-          <Text style={styles.progressLabel}>
-            {state.progress.label}… {Math.round(state.progress.ratio * 100)}%
-          </Text>
-          <ProgressBar ratio={state.progress.ratio} />
-        </Card>
-      ) : null}
+      <Text style={styles.note}>画像はこの端末の中だけで処理され、外部には送信されず、保存もされません。</Text>
 
-      {state.phase === 'error' ? (
-        <Card>
-          <Text style={styles.error}>読み取りに失敗しました：{state.message}</Text>
-        </Card>
-      ) : null}
-
-      {state.phase === 'done' ? (
+      {hasResult ? (
         <>
-          {state.missing.length > 0 ? (
-            <Text style={styles.warning}>{state.missing.join('と')}を読み取れませんでした。入力してください。</Text>
-          ) : (
-            <Text style={styles.success}>読み取りました。内容を確認して保存してください。</Text>
-          )}
-          <TransactionForm key={formKey} before={null} initial={state.initial} onDone={done} />
-          <Pressable onPress={() => setShowText(!showText)} accessibilityRole="button">
-            <Text style={styles.toggle}>{showText ? '▲ 読み取った文字を隠す' : '▼ 読み取った文字を見る'}</Text>
-          </Pressable>
-          {showText ? (
-            <Card>
-              <Text style={styles.rawText}>{state.text.trim() || '（文字が見つかりませんでした）'}</Text>
-            </Card>
-          ) : null}
+          <Text style={styles.confirm}>内容を確認して保存してください</Text>
+          {/* 読み取るたびにフォームを作り直すので、金額欄に自動でカーソルを置かない（キーボードが出て画面が飛ぶため） */}
+          <TransactionForm key={formKey} before={null} initial={initial} onDone={done} autoFocusAmount={false} />
         </>
       ) : null}
     </Screen>
   );
 }
 
+function StepCard({
+  title,
+  hint,
+  state,
+  summary,
+  disabled,
+  onFile,
+}: {
+  title: string;
+  hint: string;
+  state: StepState;
+  summary: string | null;
+  disabled: boolean;
+  onFile: (file: File) => void;
+}) {
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const galleryInput = useRef<HTMLInputElement>(null);
+  const [showText, setShowText] = useState(false);
+  const taken = state.status !== 'empty';
+
+  function fileInput(ref: RefObject<HTMLInputElement | null>, label: string, camera: boolean) {
+    return (
+      <input
+        ref={ref}
+        type="file"
+        accept="image/*"
+        capture={camera ? 'environment' : undefined}
+        aria-label={label}
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) {
+            setShowText(false);
+            onFile(file);
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <Card>
+      <Text style={styles.stepTitle}>{title}</Text>
+      {!taken ? <Text style={styles.hint}>{hint}</Text> : null}
+
+      {'imageUrl' in state ? (
+        <View style={styles.resultRow}>
+          <Image source={{ uri: state.imageUrl }} style={styles.thumb} resizeMode="contain" />
+          <View style={styles.resultBody}>
+            {state.status === 'reading' ? (
+              <>
+                <Text style={styles.progressLabel}>
+                  {state.progress.label}… {Math.round(state.progress.ratio * 100)}%
+                </Text>
+                <ProgressBar ratio={state.progress.ratio} />
+              </>
+            ) : null}
+            {state.status === 'done' && summary ? <Text style={styles.summary}>{summary}</Text> : null}
+            {state.status === 'done' && !summary ? (
+              <Text style={styles.warning}>読み取れませんでした。もっと近づけて撮り直してください。</Text>
+            ) : null}
+            {state.status === 'error' ? (
+              <Text style={styles.error}>読み取りに失敗しました：{state.message}</Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.buttons}>
+        <View style={styles.flex}>
+          <Button
+            title={taken ? '📷 撮り直す' : '📷 カメラで撮る'}
+            variant={taken ? 'secondary' : 'primary'}
+            onPress={() => cameraInput.current?.click()}
+            disabled={disabled}
+          />
+        </View>
+        <View style={styles.flex}>
+          <Button
+            title="画像を選ぶ"
+            variant="secondary"
+            onPress={() => galleryInput.current?.click()}
+            disabled={disabled}
+          />
+        </View>
+      </View>
+      {fileInput(cameraInput, `${title}をカメラで撮る`, true)}
+      {fileInput(galleryInput, `${title}の画像を選ぶ`, false)}
+
+      {state.status === 'done' ? (
+        <>
+          <Pressable onPress={() => setShowText(!showText)} accessibilityRole="button">
+            <Text style={styles.toggle}>{showText ? '▲ 読み取った文字を隠す' : '▼ 読み取った文字を見る'}</Text>
+          </Pressable>
+          {showText ? (
+            <Text style={styles.rawText}>{state.text.trim() || '（文字が見つかりませんでした）'}</Text>
+          ) : null}
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
 const styles = StyleSheet.create({
-  caption: { fontSize: 14, color: colors.text, lineHeight: 20 },
-  note: { fontSize: 12, color: colors.subText },
-  preview: { width: '100%', height: 240, borderRadius: 12, backgroundColor: colors.border },
-  progressLabel: { fontSize: 14, color: colors.text },
-  error: { fontSize: 14, color: colors.danger },
-  warning: { fontSize: 14, color: colors.warning, fontWeight: '600', paddingHorizontal: spacing.xs },
-  success: { fontSize: 14, color: colors.income, fontWeight: '600', paddingHorizontal: spacing.xs },
-  toggle: { fontSize: 14, color: colors.primary, fontWeight: '600', paddingVertical: spacing.sm },
+  intro: { fontSize: 14, color: colors.text, lineHeight: 20, paddingHorizontal: spacing.xs },
+  note: { fontSize: 12, color: colors.subText, paddingHorizontal: spacing.xs },
+  confirm: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.text,
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.xs,
+  },
+  stepTitle: { fontSize: 16, fontWeight: '700', color: colors.text },
+  hint: { fontSize: 13, color: colors.subText, lineHeight: 19 },
+  resultRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'center' },
+  thumb: { width: 64, height: 64, borderRadius: 8, backgroundColor: colors.border },
+  resultBody: { flex: 1, gap: 6 },
+  progressLabel: { fontSize: 13, color: colors.text },
+  summary: { fontSize: 14, color: colors.income, fontWeight: '600', lineHeight: 20 },
+  warning: { fontSize: 13, color: colors.warning, fontWeight: '600' },
+  error: { fontSize: 13, color: colors.danger },
+  buttons: { flexDirection: 'row', gap: spacing.sm },
+  flex: { flex: 1 },
+  toggle: { fontSize: 13, color: colors.primary, fontWeight: '600', paddingVertical: spacing.xs },
   rawText: { fontSize: 12, color: colors.subText, fontFamily: 'monospace', lineHeight: 18 },
 });

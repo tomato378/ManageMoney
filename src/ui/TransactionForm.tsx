@@ -33,11 +33,14 @@ export function TransactionForm({
   before,
   initial,
   onDone,
+  autoFocusAmount = !before,
 }: {
   /** 編集する取引（新規なら null） */
   before: Transaction | null;
   initial: TransactionInput;
   onDone: () => void;
+  /** 金額欄に最初からカーソルを置くか（既定：新規のとき） */
+  autoFocusAmount?: boolean;
 }) {
   const { accounts, categories } = useData();
   const [kind, setKind] = useState(initial.kind);
@@ -94,7 +97,7 @@ export function TransactionForm({
             keyboardType="number-pad"
             placeholder="0"
             placeholderTextColor={colors.border}
-            autoFocus={!before}
+            autoFocus={autoFocusAmount}
             onSubmitEditing={save}
             style={[styles.amountInput, { color: kindColor }]}
             accessibilityLabel="金額"

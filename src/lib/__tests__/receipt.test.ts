@@ -1,5 +1,5 @@
 import { DEFAULT_CATEGORIES } from '../defaults';
-import { guessCategoryId, normalizeLine, parseReceipt } from '../receipt';
+import { buildMemo, findItems, guessCategoryId, normalizeLine, parseReceipt, parseReceiptParts } from '../receipt';
 
 const TODAY = '2026-11-06';
 
@@ -103,5 +103,95 @@ describe('guessCategoryId', () => {
   it('ユーザーのカテゴリにないものは返さない', () => {
     const withoutFood = DEFAULT_CATEGORIES.filter((c) => c.id !== 'food');
     expect(guessCategoryId('ローソン', withoutFood)).toBeNull();
+  });
+});
+
+describe('findItems', () => {
+  const items = (text: string) => findItems(text.split('\n').map(normalizeLine).filter(Boolean));
+
+  it('「品名 ... 値段」の行から品目と値段を取り出す', () => {
+    expect(items('おにぎり 鮭      ¥160\nサンドイッチ   ¥398\n緑茶 128円')).toEqual([
+      { name: 'おにぎり鮭', price: 160 },
+      { name: 'サンドイッチ', price: 398 },
+      { name: '緑茶', price: 128 },
+    ]);
+  });
+
+  it('合計・小計・税・お預り・お釣りの行は品目にしない', () => {
+    const text = '牛乳 198\n小計 ¥198\n外税 ¥15\n合計 ¥213\nお預り ¥1,000\nお釣り ¥787\n現金 ¥1,000';
+    expect(items(text)).toEqual([{ name: '牛乳', price: 198 }]);
+  });
+
+  it('商品コード・軽減税率の印・個数を取り除く', () => {
+    expect(items('4901234 ※ポテトチップス ¥148\n*コーラ x2 ¥300\n卵 1個 ¥30')).toEqual([
+      { name: 'ポテトチップス', price: 148 },
+      { name: 'コーラ', price: 300 },
+      { name: '卵', price: 30 },
+    ]);
+  });
+
+  it('OCR の空白や全角が混じっても読む', () => {
+    expect(items('ア イ ス コ ー ヒ ー　￥ ３００')).toEqual([{ name: 'アイスコーヒー', price: 300 }]);
+  });
+
+  it('数字だけの行や個数の内訳行は品目にしない', () => {
+    expect(items('1234 5678\n2個 x 単158 ¥316')).toEqual([]);
+  });
+});
+
+describe('buildMemo', () => {
+  it('店名と品目を並べる', () => {
+    expect(buildMemo('ローソン', ['おにぎり', '緑茶'])).toBe('ローソン：おにぎり、緑茶');
+    expect(buildMemo(null, ['おにぎり'])).toBe('おにぎり');
+    expect(buildMemo('ローソン', [])).toBe('ローソン');
+    expect(buildMemo(null, [])).toBe('');
+  });
+
+  it('長いときは入るだけ並べて「ほか N 点」', () => {
+    const memo = buildMemo('スーパー', ['りんご', 'みかん', 'バナナ', 'ぶどう'], 16);
+    expect(memo).toBe('スーパー：りんご、みかんほか2点');
+    expect(memo.length).toBeLessThanOrEqual(16);
+  });
+});
+
+describe('parseReceiptParts', () => {
+  const photos = {
+    store: 'ロ ー ソ ン 新 宿 西 口 店\n2026年11月05日(木) 12:34',
+    items: 'おにぎり 鮭 ¥160\nサンドイッチ ¥398\n緑茶 ¥128',
+    total: '合計 ¥686\nお預り ¥1,000\nお釣り ¥314',
+  };
+
+  it('3 枚の写真を合わせる', () => {
+    expect(parseReceiptParts(photos, TODAY)).toEqual({
+      amount: 686,
+      date: '2026-11-05',
+      storeName: 'ローソン新宿西口店',
+      items: [
+        { name: 'おにぎり鮭', price: 160 },
+        { name: 'サンドイッチ', price: 398 },
+        { name: '緑茶', price: 128 },
+      ],
+    });
+  });
+
+  it('合計の写真がなければ品目の値段を足す', () => {
+    expect(parseReceiptParts({ items: photos.items }, TODAY).amount).toBe(686);
+  });
+
+  it('品目の写真に合計の行が写っていればそれを使う', () => {
+    expect(parseReceiptParts({ items: `${photos.items}\n値引 -50\n合計 ¥636` }, TODAY).amount).toBe(636);
+  });
+
+  it('店名の写真だけでも店名と日付が取れる', () => {
+    expect(parseReceiptParts({ store: photos.store }, TODAY)).toEqual({
+      amount: null,
+      date: '2026-11-05',
+      storeName: 'ローソン新宿西口店',
+      items: [],
+    });
+  });
+
+  it('何もなければすべて空', () => {
+    expect(parseReceiptParts({}, TODAY)).toEqual({ amount: null, date: null, storeName: null, items: [] });
   });
 });
