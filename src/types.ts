@@ -8,6 +8,8 @@ export interface Account {
   balance: number;
   sortOrder: number;
   archived: boolean;
+  /** カード番号の下4桁。レシートのカード番号から支払った口座を選ぶのに使う（任意） */
+  cardLast4?: string | null;
 }
 
 export type CategoryKind = 'income' | 'expense';

@@ -1,6 +1,7 @@
 import type Tesseract from 'tesseract.js';
 
 import { prepareForOcr } from './imagePrep';
+import { cardRereadLine, isCardNumberLine, lastFourDigits } from './receipt';
 
 /**
  * レシート画像をブラウザ内で文字認識する（Tesseract.js）。画像は外部に送信しない。
@@ -25,14 +26,14 @@ const TARGET_WIDTH = 1000;
 const MAX_HEIGHT = 6000;
 
 /** 大きさをそろえ、影を消してコントラストを上げ、文字認識しやすい画像にする */
-async function prepareImage(file: Blob): Promise<Blob> {
+async function prepareImage(file: Blob): Promise<{ image: Blob; canvas: HTMLCanvasElement | null }> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(3, TARGET_WIDTH / bitmap.width, MAX_HEIGHT / bitmap.height);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return file;
+  if (!ctx) return { image: file, canvas: null };
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
@@ -44,7 +45,8 @@ async function prepareImage(file: Blob): Promise<Blob> {
     image.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(image, 0, 0);
-  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob ?? file), 'image/png'));
+  const prepared = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob ?? file), 'image/png'));
+  return { image: prepared, canvas };
 }
 
 function progressOf(message: Tesseract.LoggerMessage): OcrProgress {
@@ -56,12 +58,15 @@ function progressOf(message: Tesseract.LoggerMessage): OcrProgress {
 }
 
 let workerPromise: Promise<Tesseract.Worker> | null = null;
+let PSM: typeof Tesseract.PSM | null = null;
 let reportProgress: ((progress: OcrProgress) => void) | null = null;
 
 function getWorker(): Promise<Tesseract.Worker> {
   if (!workerPromise) {
     workerPromise = (async () => {
-      const { createWorker, OEM, PSM } = await import('tesseract.js');
+      const tesseract = await import('tesseract.js');
+      const { createWorker, OEM } = tesseract;
+      PSM = tesseract.PSM;
       // ワーカーは blob URL から動くので、相対パスではなく絶対 URL で渡す
       const base = `${window.location.origin}/ocr`;
       const worker = await createWorker('jpn', OEM.LSTM_ONLY, {
@@ -82,14 +87,60 @@ function getWorker(): Promise<Tesseract.Worker> {
   return workerPromise;
 }
 
-/** 写真 1 枚の文字を読む。同時に読むのは 1 枚だけ（呼び出し側でボタンを止める） */
-export async function recognize(file: Blob, onProgress: (progress: OcrProgress) => void): Promise<string> {
+/**
+ * カード番号の行だけを、数字と「*」「X」「-」しか読まない設定でもう一度読み、下4桁を返す。
+ * 日本語の設定のままだと「****」が漢字（「天」「赤」など）に読まれて、数字まで崩れるため。
+ */
+async function rereadCardNumber(
+  worker: Tesseract.Worker,
+  canvas: HTMLCanvasElement,
+  blocks: Tesseract.Block[] | null,
+): Promise<string | null> {
+  if (!PSM) return null;
+  const lines = (blocks ?? []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines));
+  const candidates = lines.filter((line) => isCardNumberLine(line.text)).slice(0, 2);
+  if (candidates.length === 0) return null;
+  // Tesseract の rectangle 指定はこの用途ではうまく読めなかったので、行を自分で切り出して読む
+  await worker.setParameters({ tessedit_char_whitelist: '0123456789*X-' });
+  try {
+    for (const line of candidates) {
+      // 行の上下に少し余白をとり、横は番号が右端に離れて印字されていても入るよう画像の幅いっぱい
+      const pad = Math.round((line.bbox.y1 - line.bbox.y0) * 0.3);
+      const top = Math.max(0, line.bbox.y0 - pad);
+      const height = Math.min(canvas.height - top, line.bbox.y1 - line.bbox.y0 + pad * 2);
+      const crop = document.createElement('canvas');
+      crop.width = canvas.width;
+      crop.height = height;
+      crop.getContext('2d')?.drawImage(canvas, 0, top, canvas.width, height, 0, 0, canvas.width, height);
+      const blob = await new Promise<Blob | null>((resolve) => crop.toBlob(resolve, 'image/png'));
+      if (!blob) continue;
+      const last4 = lastFourDigits((await worker.recognize(blob)).data.text);
+      if (last4) return last4;
+    }
+    return null;
+  } finally {
+    await worker.setParameters({ tessedit_char_whitelist: '' });
+  }
+}
+
+/**
+ * 写真 1 枚の文字を読む。同時に読むのは 1 枚だけ（呼び出し側でボタンを止める）。
+ * readCardNumber のときは、カード番号の行を数字だけで読み直した結果を最後の行に足す。
+ */
+export async function recognize(
+  file: Blob,
+  onProgress: (progress: OcrProgress) => void,
+  { readCardNumber = false }: { readCardNumber?: boolean } = {},
+): Promise<string> {
   reportProgress = onProgress;
   onProgress({ label: '画像を準備中', ratio: 0 });
   try {
-    const [worker, image] = await Promise.all([getWorker(), prepareImage(file)]);
-    const result = await worker.recognize(image);
-    return result.data.text;
+    const [worker, { image, canvas }] = await Promise.all([getWorker(), prepareImage(file)]);
+    const result = await worker.recognize(image, {}, { text: true, blocks: readCardNumber });
+    if (!readCardNumber || !canvas) return result.data.text;
+    reportProgress = null; // 読み直しの進み具合は出さない
+    const last4 = await rereadCardNumber(worker, canvas, result.data.blocks);
+    return last4 ? `${result.data.text.trimEnd()}\n${cardRereadLine(last4)}` : result.data.text;
   } finally {
     reportProgress = null;
   }

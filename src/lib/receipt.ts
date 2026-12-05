@@ -1,4 +1,4 @@
-import type { Category } from '@/types';
+import type { Account, Category } from '@/types';
 import { addDays, toDateString } from './date';
 
 /**
@@ -217,10 +217,13 @@ export interface ReceiptPhotos {
   items?: string;
   /** 合計の行を写した写真の文字 */
   total?: string;
+  /** 支払い方法（クレジット・カード番号・お預りなど）を写した写真の文字 */
+  payment?: string;
 }
 
 export interface ReceiptPartsResult extends ReceiptFields {
   items: ReceiptItem[];
+  payment: PaymentInfo;
 }
 
 /** 部分ごとに撮った写真の文字を合わせて、合計額・日付・店名・品目を出す */
@@ -228,18 +231,166 @@ export function parseReceiptParts(photos: ReceiptPhotos, today: string): Receipt
   const storeLines = linesOf(photos.store ?? '');
   const itemLines = linesOf(photos.items ?? '');
   const totalLines = linesOf(photos.total ?? '');
+  const paymentLines = linesOf(photos.payment ?? '');
   const items = findItems(itemLines);
   // 合計は合計の写真から。なければ品目の写真の「合計」の行、それもなければ品目の値段の合計
   const amount =
     findTotal(totalLines) ??
     amountForKeywords(itemLines, TOTAL_KEYWORDS) ??
+    amountForKeywords(paymentLines, TOTAL_KEYWORDS) ??
     (items.length > 0 ? items.reduce((sum, i) => sum + i.price, 0) : null);
   return {
     amount,
-    date: findDate([...storeLines, ...totalLines, ...itemLines], today),
+    date: findDate([...storeLines, ...totalLines, ...paymentLines, ...itemLines], today),
     storeName: findStoreName(storeLines),
     items,
+    // 支払いの部分は合計のすぐ下に印字されることが多いので、合計の写真も一緒に見る
+    payment: findPayment([...paymentLines, ...totalLines]),
   };
+}
+
+export type PaymentMethod = 'cash' | 'credit' | 'debit' | 'emoney' | 'qr';
+
+export interface PaymentInfo {
+  method: PaymentMethod | null;
+  /** カード番号の下4桁（「****-****-****-1234」などから） */
+  cardLast4: string | null;
+  /** VISA・PayPay・Suica など、レシートに書かれていた支払いの名前 */
+  brand: string | null;
+}
+
+/** 支払い方法ごとのキーワード。上から順に調べる（「デビット」は「カード」より先に見る） */
+const PAYMENT_RULES: { method: PaymentMethod; keywords: string[] }[] = [
+  { method: 'debit', keywords: ['デビット', 'DEBIT'] },
+  {
+    method: 'qr',
+    keywords: ['PayPay', '楽天ペイ', 'd払い', 'au PAY', 'auPAY', 'メルペイ', 'LINE Pay', 'LINEPay', 'Alipay', 'WeChat'],
+  },
+  {
+    method: 'emoney',
+    keywords: ['Suica', 'PASMO', 'ICOCA', 'nanaco', 'WAON', '楽天Edy', 'Edy', 'QUICPay', 'iD', '交通系', '電子マネー'],
+  },
+  {
+    method: 'credit',
+    keywords: [
+      'クレジット',
+      'CREDIT',
+      'VISA',
+      'Mastercard',
+      'MasterCard',
+      'MASTER',
+      'JCB',
+      'AMEX',
+      'American Express',
+      'アメックス',
+      'Diners',
+      'ダイナース',
+      '銀聯',
+      'UnionPay',
+    ],
+  },
+  { method: 'cash', keywords: ['現金', 'お預', '預り', 'お釣', '釣銭'] },
+];
+
+/** 支払い方法を表すだけで、ブランド名ではない言葉 */
+const GENERIC_PAYMENT_WORDS = ['クレジット', 'CREDIT', 'デビット', 'DEBIT', '電子マネー', '交通系'];
+
+/** マスクされたカード番号（****-****-****-1234、XXXX1234、************1234 など）の下4桁 */
+function findCardLast4(lines: string[]): string | null {
+  const compacted = lines.map((line) => compact(line).replace(/[＊●・]/g, '*'));
+  // 「末尾:1234」のようにはっきり書かれたもの（数字だけで読み直した結果を含む）を優先する
+  for (const c of compacted) {
+    const labeled = c.match(/(?:下4桁|末尾|下四桁)[:：]?(\d{4})(?!\d)/);
+    if (labeled) return labeled[1];
+  }
+  for (const c of compacted) {
+    const masked = c.match(/(?:[*xX#]{2,}[-]?)+(\d{4})(?!\d)/);
+    if (masked) return masked[1];
+  }
+  return null;
+}
+
+/** カード番号を読み直す目印の行（「カード番号」「会員番号」や ****・XXXX のある行）か */
+export function isCardNumberLine(text: string): boolean {
+  const c = compact(normalizeLine(text));
+  // 承認番号・伝票番号など、カード番号ではない番号の行は除く
+  if (/承認|伝票|端末|取引|登録|電話|TEL|レシート|有効期限/i.test(c)) return false;
+  return /カード番号|会員番号|カードNo|CARDNO|カード|[*xX]{4,}/i.test(c);
+}
+
+/**
+ * 数字だけを読む設定で読み直したカード番号の行から、末尾の4桁を取り出す。
+ * 「****」は読み飛ばされることが多いので、行末の4桁の数字だけを見る。
+ */
+export function lastFourDigits(text: string): string | null {
+  // 余計な記号が別の行に読まれることがあるので、行ごとに「行末が4桁」のものを探す
+  for (const line of text.normalize('NFKC').split(/\r?\n/)) {
+    const m = line.replace(/\s+/g, '').match(/(?:^|[^\d])(\d{4})$/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/** OCR の結果の最後に足す「カード番号を読み直した結果」の行。findCardLast4 の「末尾」の書き方に合わせる */
+export function cardRereadLine(last4: string): string {
+  return `（カード番号の読み直し）末尾:${last4}`;
+}
+
+/** レシートの支払いの部分から、支払い方法・カードの下4桁・ブランド名を取り出す */
+export function findPayment(lines: string[]): PaymentInfo {
+  // 英字の名前（Suica など）は空白を詰めると前の語とつながるので、詰める前と後の両方で探す
+  const text = [...lines, ...lines.map(compact)].join('\n');
+  const cardLast4 = findCardLast4(lines);
+  const found = (k: string) =>
+    // 「iD」は「店舗ID」などと区別するため大文字小文字も一致したときだけ
+    k === 'iD' ? /(^|[^A-Za-z])iD([^A-Za-z]|$)/.test(text) : containsKeyword(text, k.replace(/\s+/g, ''));
+  for (const rule of PAYMENT_RULES) {
+    if (!rule.keywords.some(found)) continue;
+    // 「クレジット VISA」なら VISA のように、具体的な名前を優先する（「クレジット」などはブランド名にしない）
+    const specific = rule.keywords.find((k) => !GENERIC_PAYMENT_WORDS.includes(k) && found(k));
+    if (rule.method === 'cash') {
+      // お預りの行があってもカード番号があればカード払い（カードの控えと一緒に印字される店がある）
+      return cardLast4
+        ? { method: 'credit', cardLast4, brand: null }
+        : { method: 'cash', cardLast4: null, brand: null };
+    }
+    return { method: rule.method, cardLast4, brand: specific ?? null };
+  }
+  return { method: cardLast4 ? 'credit' : null, cardLast4, brand: null };
+}
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: '現金',
+  credit: 'クレジット',
+  debit: 'デビット',
+  emoney: '電子マネー',
+  qr: 'QR決済',
+};
+
+/**
+ * 支払いの情報から、どの口座で払ったかを選ぶ。
+ * 1. カードの下4桁が登録されている口座
+ * 2. ブランド名（PayPay・Suica など）が口座名に入っている口座
+ * 3. 現金なら現金の口座、クレジットでクレジット口座が1つだけならそれ
+ */
+export function matchPaymentAccount(payment: PaymentInfo, accounts: Account[]): string | null {
+  const active = accounts.filter((a) => !a.archived);
+  if (payment.cardLast4) {
+    const byCard = active.find((a) => a.cardLast4 === payment.cardLast4);
+    if (byCard) return byCard.id;
+  }
+  if (payment.brand && payment.method !== 'cash') {
+    const brand = payment.brand.toLowerCase();
+    const byName = active.find((a) => a.name.replace(/\s+/g, '').toLowerCase().includes(brand));
+    if (byName) return byName.id;
+  }
+  if (payment.method === 'cash') return active.find((a) => a.type === 'cash')?.id ?? null;
+  // 下4桁が登録済みの別カードと一致しなかったときは、勝手に別のカードを選ばない
+  if (payment.method === 'credit' && !payment.cardLast4) {
+    const credits = active.filter((a) => a.type === 'credit');
+    if (credits.length === 1) return credits[0].id;
+  }
+  return null;
 }
 
 /** キーワード → 既定のカテゴリ ID。上から順に調べる（調剤薬局は「医療」、ほかの薬局は「日用品」など） */

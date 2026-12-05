@@ -1,5 +1,18 @@
 import { DEFAULT_CATEGORIES } from '../defaults';
-import { buildMemo, findItems, guessCategoryId, normalizeLine, parseReceipt, parseReceiptParts } from '../receipt';
+import type { Account } from '@/types';
+import {
+  buildMemo,
+  cardRereadLine,
+  isCardNumberLine,
+  lastFourDigits,
+  findItems,
+  findPayment,
+  guessCategoryId,
+  matchPaymentAccount,
+  normalizeLine,
+  parseReceipt,
+  parseReceiptParts,
+} from '../receipt';
 
 const TODAY = '2026-11-06';
 
@@ -162,7 +175,7 @@ describe('parseReceiptParts', () => {
   };
 
   it('3 枚の写真を合わせる', () => {
-    expect(parseReceiptParts(photos, TODAY)).toEqual({
+    expect(parseReceiptParts(photos, TODAY)).toMatchObject({
       amount: 686,
       date: '2026-11-05',
       storeName: 'ローソン新宿西口店',
@@ -183,7 +196,7 @@ describe('parseReceiptParts', () => {
   });
 
   it('店名の写真だけでも店名と日付が取れる', () => {
-    expect(parseReceiptParts({ store: photos.store }, TODAY)).toEqual({
+    expect(parseReceiptParts({ store: photos.store }, TODAY)).toMatchObject({
       amount: null,
       date: '2026-11-05',
       storeName: 'ローソン新宿西口店',
@@ -192,6 +205,146 @@ describe('parseReceiptParts', () => {
   });
 
   it('何もなければすべて空', () => {
-    expect(parseReceiptParts({}, TODAY)).toEqual({ amount: null, date: null, storeName: null, items: [] });
+    expect(parseReceiptParts({}, TODAY)).toEqual({
+      amount: null,
+      date: null,
+      storeName: null,
+      items: [],
+      payment: { method: null, cardLast4: null, brand: null },
+    });
+  });
+});
+
+describe('findPayment', () => {
+  const payment = (text: string) => findPayment(text.split('\n').map(normalizeLine).filter(Boolean));
+
+  it('クレジットのマスクされたカード番号から下4桁を取る', () => {
+    expect(payment('クレジット VISA\nカード番号 ****-****-****-1234\nお支払 ¥686')).toEqual({
+      method: 'credit',
+      cardLast4: '1234',
+      brand: 'VISA',
+    });
+  });
+
+  it('いろいろなマスクの書き方', () => {
+    expect(payment('XXXXXXXXXXXX5678').cardLast4).toBe('5678');
+    expect(payment('会員番号 ＊＊＊＊ ＊＊＊＊ ＊＊＊＊ ９０１２').cardLast4).toBe('9012');
+    expect(payment('411111******3456').cardLast4).toBe('3456');
+    expect(payment('カード 末尾:7777').cardLast4).toBe('7777');
+  });
+
+  it('カードのブランド名だけでもクレジット', () => {
+    expect(payment('JCB ¥1,200')).toMatchObject({ method: 'credit', brand: 'JCB' });
+  });
+
+  it('電子マネー・QR 決済・デビット', () => {
+    expect(payment('交通系IC Suica ¥320')).toMatchObject({ method: 'emoney', brand: 'Suica' });
+    expect(payment('PayPay ¥980')).toMatchObject({ method: 'qr', brand: 'PayPay' });
+    expect(payment('デビット VISA ****1111')).toMatchObject({ method: 'debit', cardLast4: '1111' });
+  });
+
+  it('お預り・お釣りは現金', () => {
+    expect(payment('お預り ¥1,000\nお釣り ¥314')).toEqual({ method: 'cash', cardLast4: null, brand: null });
+  });
+
+  it('お預りがあってもカード番号があればカード払い', () => {
+    expect(payment('お預り ¥686\n************4321')).toEqual({ method: 'credit', cardLast4: '4321', brand: null });
+  });
+
+  it('「店舗ID」を電子マネーの iD と間違えない', () => {
+    expect(payment('店舗ID 12345').method).toBeNull();
+    expect(payment('iD ¥500').method).toBe('emoney');
+  });
+
+  it('電話番号や時刻は下4桁にしない', () => {
+    expect(payment('TEL 03-1111-2222\n12:34').cardLast4).toBeNull();
+  });
+});
+
+describe('matchPaymentAccount', () => {
+  const account = (a: Partial<Account>): Account => ({
+    id: 'x',
+    name: 'x',
+    type: 'bank',
+    balance: 0,
+    sortOrder: 0,
+    archived: false,
+    ...a,
+  });
+  const accounts = [
+    account({ id: 'cash', name: '財布', type: 'cash' }),
+    account({ id: 'rakuten', name: '楽天カード', type: 'credit', cardLast4: '1234' }),
+    account({ id: 'smbc', name: '三井住友カード', type: 'credit', cardLast4: '5678' }),
+    account({ id: 'paypay', name: 'PayPay残高', type: 'other' }),
+    account({ id: 'old', name: '昔のカード', type: 'credit', cardLast4: '9999', archived: true }),
+  ];
+
+  it('下4桁が登録された口座を選ぶ', () => {
+    expect(matchPaymentAccount({ method: 'credit', cardLast4: '5678', brand: 'VISA' }, accounts)).toBe('smbc');
+  });
+
+  it('ブランド名が口座名に入っていればその口座', () => {
+    expect(matchPaymentAccount({ method: 'qr', cardLast4: null, brand: 'PayPay' }, accounts)).toBe('paypay');
+  });
+
+  it('現金なら現金の口座', () => {
+    expect(matchPaymentAccount({ method: 'cash', cardLast4: null, brand: null }, accounts)).toBe('cash');
+  });
+
+  it('知らない下4桁なら別のカードを勝手に選ばない', () => {
+    expect(matchPaymentAccount({ method: 'credit', cardLast4: '0000', brand: null }, accounts)).toBeNull();
+  });
+
+  it('アーカイブした口座は選ばない', () => {
+    expect(matchPaymentAccount({ method: 'credit', cardLast4: '9999', brand: null }, accounts)).toBeNull();
+  });
+
+  it('番号がなくてもクレジット口座が1つだけならそれ', () => {
+    const one = [accounts[0], accounts[1]];
+    expect(matchPaymentAccount({ method: 'credit', cardLast4: null, brand: 'VISA' }, one)).toBe('rakuten');
+    expect(matchPaymentAccount({ method: 'credit', cardLast4: null, brand: 'VISA' }, accounts)).toBeNull();
+  });
+
+  it('何も分からなければ null', () => {
+    expect(matchPaymentAccount({ method: null, cardLast4: null, brand: null }, accounts)).toBeNull();
+  });
+});
+
+describe('parseReceiptParts の支払い', () => {
+  it('支払いの写真からカード番号を読む', () => {
+    const result = parseReceiptParts({ payment: 'クレジット\n****-****-****-1234\nお支払 ¥686' }, TODAY);
+    expect(result.payment).toEqual({ method: 'credit', cardLast4: '1234', brand: null });
+    expect(result.amount).toBe(686);
+  });
+
+  it('合計の写真に写った支払いの部分も見る', () => {
+    expect(parseReceiptParts({ total: '合計 ¥686\nお預り ¥1,000\nお釣り ¥314' }, TODAY).payment.method).toBe('cash');
+  });
+});
+
+describe('カード番号の読み直し', () => {
+  it('カード番号の行を見分ける', () => {
+    expect(isCardNumberLine('カー ド 番号 夫 赤寺_丈1 34')).toBe(true);
+    expect(isCardNumberLine('会員番号 XXXXXXXXXXXX5678')).toBe(true);
+    expect(isCardNumberLine('************4321')).toBe(true);
+    expect(isCardNumberLine('承認番号 123456')).toBe(false);
+    expect(isCardNumberLine('伝票番号 00123')).toBe(false);
+    expect(isCardNumberLine('TEL 03-1111-2222')).toBe(false);
+    expect(isCardNumberLine('お支払 ¥686')).toBe(false);
+  });
+
+  it('数字だけで読み直した結果から行末の4桁を取る', () => {
+    expect(lastFourDigits('1234')).toBe('1234');
+    expect(lastFourDigits('**** **** **** 1234')).toBe('1234');
+    expect(lastFourDigits('-1234\n')).toBe('1234');
+    expect(lastFourDigits('XXXXXXXXXXXX5678')).toBe('5678');
+    expect(lastFourDigits('*\n      XXXXXXXXXXXX5678\n1')).toBe('5678');
+    expect(lastFourDigits('134')).toBeNull();
+    expect(lastFourDigits('12345')).toBeNull();
+  });
+
+  it('読み直した行は、崩れたマスク表記より優先される', () => {
+    const text = `カード番号 XXX9134\n${cardRereadLine('1234')}`;
+    expect(findPayment(text.split('\n').map(normalizeLine))).toMatchObject({ cardLast4: '1234' });
   });
 });

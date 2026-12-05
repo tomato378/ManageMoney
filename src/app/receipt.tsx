@@ -6,9 +6,18 @@ import { useData } from '@/data/DataProvider';
 import { formatDate, today } from '@/lib/date';
 import { formatYen } from '@/lib/money';
 import { disposeOcr, recognize, type OcrProgress } from '@/lib/ocr';
-import { buildMemo, guessCategoryId, parseReceiptParts, type ReceiptPhotos } from '@/lib/receipt';
-import type { TransactionInput } from '@/types';
-import { Button, Card, ProgressBar, Screen } from '@/ui/components';
+import { saveAccount } from '@/data/repo';
+import {
+  buildMemo,
+  guessCategoryId,
+  matchPaymentAccount,
+  parseReceiptParts,
+  PAYMENT_METHOD_LABELS,
+  type PaymentInfo,
+  type ReceiptPhotos,
+} from '@/lib/receipt';
+import type { Account, TransactionInput } from '@/types';
+import { Button, Card, Chip, ChipRow, ProgressBar, Screen } from '@/ui/components';
 import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
 import { colors, spacing } from '@/ui/theme';
 
@@ -30,6 +39,11 @@ const STEPS: { key: StepKey; title: string; hint: string }[] = [
     title: '③ 合計金額',
     hint: '「合計」の行が大きく写るように近づけて撮ってください。',
   },
+  {
+    key: 'payment',
+    title: '④ 支払い方法',
+    hint: '「クレジット」「お預り」などの支払いの部分を撮ってください。カード番号（下4桁）が写っていると、どのカードで払ったかを自動で選びます。',
+  },
 ];
 
 type StepState =
@@ -42,11 +56,27 @@ const EMPTY_STEPS: Record<StepKey, StepState> = {
   store: { status: 'empty' },
   items: { status: 'empty' },
   total: { status: 'empty' },
+  payment: { status: 'empty' },
 };
 
+/** 「クレジット（VISA）末尾 1234」のような支払いの説明 */
+function describePayment(payment: PaymentInfo): string | null {
+  if (!payment.method && !payment.cardLast4) return null;
+  const method = payment.method ? PAYMENT_METHOD_LABELS[payment.method] : 'カード';
+  const brand = payment.brand ? `（${payment.brand}）` : '';
+  const card = payment.cardLast4 ? ` 末尾 ${payment.cardLast4}` : '';
+  return `${method}${brand}${card}`;
+}
+
 /** 1 枚分の読み取り結果を短い文で表す（読めなければ null） */
-function summaryOf(key: StepKey, text: string): string | null {
+function summaryOf(key: StepKey, text: string, accounts: Account[]): string | null {
   const result = parseReceiptParts({ [key]: text }, today());
+  if (key === 'payment') {
+    const description = describePayment(result.payment);
+    if (!description) return null;
+    const account = accounts.find((a) => a.id === matchPaymentAccount(result.payment, accounts));
+    return account ? `${description} → ${account.name}` : description;
+  }
   if (key === 'store') {
     const parts = [result.storeName && `店名：${result.storeName}`, result.date && `日付：${formatDate(result.date)}`];
     return parts.filter(Boolean).join('／') || null;
@@ -62,7 +92,7 @@ function summaryOf(key: StepKey, text: string): string | null {
  * それぞれ読み取った結果を合わせて入力フォームに入れる。どれかを飛ばしてもよい。
  */
 export default function ReceiptScreen() {
-  const { categories, settings } = useData();
+  const { categories, settings, accounts } = useData();
   const [steps, setSteps] = useState(EMPTY_STEPS);
   // 読み取り結果が変わるたびにフォームを作り直して初期値を入れ直す
   const [formKey, setFormKey] = useState(0);
@@ -95,7 +125,10 @@ export default function ReceiptScreen() {
     imageUrls.current.add(imageUrl);
     setStep(key, { status: 'reading', imageUrl, progress: { label: '画像を準備中', ratio: 0 } });
     try {
-      const text = await recognize(file, (progress) => setStep(key, { status: 'reading', imageUrl, progress }));
+      // カード番号は支払いの部分（合計のすぐ下のことも多い）に印字されるので、その 2 枚では番号を読み直す
+      const text = await recognize(file, (progress) => setStep(key, { status: 'reading', imageUrl, progress }), {
+        readCardNumber: key === 'payment' || key === 'total',
+      });
       setStep(key, { status: 'done', imageUrl, text });
     } catch (error) {
       setStep(key, { status: 'error', imageUrl, message: String((error as Error)?.message ?? error) });
@@ -120,7 +153,19 @@ export default function ReceiptScreen() {
       result.items.map((i) => i.name),
     ),
     categoryId: guessCategoryId([texts.store, texts.items].filter(Boolean).join('\n'), categories),
+    // 支払いの写真（または合計の写真）から、カードの下4桁や現金などで口座を選ぶ
+    accountId: matchPaymentAccount(result.payment, accounts) ?? base.accountId,
   };
+  // カード番号は読めたが、どの口座にも登録されていないとき
+  const unregisteredCard =
+    result.payment.cardLast4 && !accounts.some((a) => a.cardLast4 === result.payment.cardLast4)
+      ? result.payment.cardLast4
+      : null;
+
+  function registerCard(account: Account, last4: string) {
+    saveAccount({ ...account, cardLast4: last4 });
+    setFormKey((k) => k + 1);
+  }
 
   function done() {
     if (router.canGoBack()) router.back();
@@ -130,8 +175,7 @@ export default function ReceiptScreen() {
   return (
     <Screen>
       <Text style={styles.intro}>
-        レシートを 3
-        か所に分けて、それぞれ近づけて撮ると正確に読めます。どれかを飛ばしても大丈夫です。明るい場所で、影が入らないように撮ってください。
+        レシートを部分ごとに分けて、それぞれ近づけて撮ると正確に読めます。どれかを飛ばしても大丈夫です。明るい場所で、影が入らないように撮ってください。
       </Text>
 
       {STEPS.map((step) => {
@@ -142,12 +186,31 @@ export default function ReceiptScreen() {
             title={step.title}
             hint={step.hint}
             state={state}
-            summary={state.status === 'done' ? summaryOf(step.key, state.text) : null}
+            summary={state.status === 'done' ? summaryOf(step.key, state.text, accounts) : null}
             disabled={reading}
             onFile={(file) => read(step.key, file)}
           />
         );
       })}
+
+      {unregisteredCard ? (
+        <Card>
+          <Text style={styles.stepTitle}>カード 末尾 {unregisteredCard} はどの口座ですか？</Text>
+          <Text style={styles.hint}>
+            選ぶと口座にこの番号を登録し、次からは自動で選びます（資産タブの口座の編集で変えられます）。
+          </Text>
+          <ChipRow>
+            {accounts
+              .filter((a) => a.type !== 'cash')
+              .map((a) => (
+                <Chip key={a.id} label={a.name} selected={false} onPress={() => registerCard(a, unregisteredCard)} />
+              ))}
+          </ChipRow>
+          {accounts.every((a) => a.type === 'cash') ? (
+            <Text style={styles.hint}>カードの口座がまだありません。資産タブで口座を追加してください。</Text>
+          ) : null}
+        </Card>
+      ) : null}
 
       <Text style={styles.note}>画像はこの端末の中だけで処理され、外部には送信されず、保存もされません。</Text>
 
