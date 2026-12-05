@@ -1,5 +1,4 @@
-import type { AppData } from '@/data/state';
-import { DEFAULT_SETTINGS } from './defaults';
+import { migratePaymentMethods, type AppData } from '@/data/state';
 
 const APP = 'managemoney';
 const VERSION = 1;
@@ -22,14 +21,17 @@ export function normalizeData(value: unknown): AppData | null {
   if (!isObject(value)) return null;
   if (!LIST_KEYS.every((key) => Array.isArray(value[key]))) return null;
   const settings = isObject(value.settings) ? value.settings : {};
-  return {
+  return migratePaymentMethods({
     accounts: value.accounts as AppData['accounts'],
+    paymentMethods: Array.isArray(value.paymentMethods)
+      ? (value.paymentMethods as AppData['paymentMethods'])
+      : undefined,
     categories: value.categories as AppData['categories'],
     transactions: value.transactions as AppData['transactions'],
     budgets: value.budgets as AppData['budgets'],
     goals: value.goals as AppData['goals'],
-    settings: { ...DEFAULT_SETTINGS, ...settings } as AppData['settings'],
-  };
+    settings: settings as Partial<AppData['settings']>,
+  });
 }
 
 export function serializeBackup(data: AppData, exportedAt = new Date()): string {

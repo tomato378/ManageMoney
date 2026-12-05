@@ -12,7 +12,7 @@ import { colors } from '@/ui/theme';
 const MAX_QUICK_BUTTONS = 4;
 
 export default function SettingsScreen() {
-  const { categories, accounts, settings } = useData();
+  const { categories, paymentMethods, settings } = useData();
   const expenseCategories = categories.filter((c) => c.kind === 'expense');
 
   function toggleQuickCategory(id: string) {
@@ -51,19 +51,19 @@ export default function SettingsScreen() {
       </Card>
 
       <Card>
-        <SectionTitle title="入力時のデフォルト口座" />
+        <SectionTitle title="支出の入力時のデフォルトの支払い方法" />
         <ChipRow>
           <Chip
             label="指定しない"
-            selected={settings.defaultAccountId === null}
-            onPress={() => updateSettings({ defaultAccountId: null })}
+            selected={settings.defaultPaymentMethodId === null}
+            onPress={() => updateSettings({ defaultPaymentMethodId: null })}
           />
-          {accounts.map((a) => (
+          {paymentMethods.map((m) => (
             <Chip
-              key={a.id}
-              label={a.name}
-              selected={a.id === settings.defaultAccountId}
-              onPress={() => updateSettings({ defaultAccountId: a.id })}
+              key={m.id}
+              label={m.name}
+              selected={m.id === settings.defaultPaymentMethodId}
+              onPress={() => updateSettings({ defaultPaymentMethodId: m.id })}
             />
           ))}
         </ChipRow>

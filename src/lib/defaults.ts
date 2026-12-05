@@ -1,4 +1,4 @@
-import type { Account, AccountType, AppSettings, Category } from '@/types';
+import type { Account, AccountType, AppSettings, Category, PaymentMethod, PaymentMethodKind } from '@/types';
 
 /** 初回ログイン時に作るカテゴリ。ID を固定して二重作成を防ぐ */
 export const DEFAULT_CATEGORIES: Category[] = [
@@ -26,10 +26,53 @@ export const DEFAULT_ACCOUNT: Account = {
   archived: false,
 };
 
+/** 初めて開いたときの支払い方法：「現金」→ 財布 */
+export const DEFAULT_PAYMENT_METHOD: PaymentMethod = {
+  id: 'cash',
+  name: '現金',
+  kind: 'cash',
+  brand: null,
+  accountId: DEFAULT_ACCOUNT.id,
+  cardLast4: null,
+  sortOrder: 0,
+  archived: false,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   quickCategoryIds: ['food', 'daily', 'transport', 'hobby'],
-  defaultAccountId: DEFAULT_ACCOUNT.id,
+  defaultPaymentMethodId: DEFAULT_PAYMENT_METHOD.id,
 };
+
+export const PAYMENT_METHOD_KINDS: { kind: PaymentMethodKind; label: string; icon: string }[] = [
+  { kind: 'credit', label: 'クレジットカード', icon: 'card' },
+  { kind: 'touch', label: 'タッチ決済・電子マネー', icon: 'phone-portrait' },
+  { kind: 'qr', label: 'QR 決済', icon: 'qr-code' },
+  { kind: 'debit', label: 'デビット', icon: 'card-outline' },
+  { kind: 'cash', label: '現金', icon: 'wallet' },
+  { kind: 'other', label: 'その他', icon: 'ellipsis-horizontal' },
+];
+
+export function paymentMethodKindLabel(kind: PaymentMethodKind): string {
+  return PAYMENT_METHOD_KINDS.find((k) => k.kind === kind)?.label ?? kind;
+}
+
+/** 支払い方法の画面で選べるブランド（名前の候補にもなる） */
+export const PAYMENT_BRANDS: { brand: string; kind: PaymentMethodKind }[] = [
+  { brand: 'iD', kind: 'touch' },
+  { brand: 'QUICPay', kind: 'touch' },
+  { brand: 'Olive', kind: 'credit' },
+  { brand: 'Suica', kind: 'touch' },
+  { brand: 'PASMO', kind: 'touch' },
+  { brand: 'ICOCA', kind: 'touch' },
+  { brand: 'nanaco', kind: 'touch' },
+  { brand: 'WAON', kind: 'touch' },
+  { brand: '楽天Edy', kind: 'touch' },
+  { brand: 'PayPay', kind: 'qr' },
+  { brand: '楽天ペイ', kind: 'qr' },
+  { brand: 'd払い', kind: 'qr' },
+  { brand: 'au PAY', kind: 'qr' },
+  { brand: 'メルペイ', kind: 'qr' },
+];
 
 export const ACCOUNT_TYPES: { type: AccountType; label: string; icon: string }[] = [
   { type: 'bank', label: '銀行', icon: 'business' },

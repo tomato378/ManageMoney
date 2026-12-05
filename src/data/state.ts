@@ -1,5 +1,5 @@
 import { balanceDeltaDiff } from '@/lib/calc';
-import { DEFAULT_ACCOUNT, DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from '@/lib/defaults';
+import { DEFAULT_ACCOUNT, DEFAULT_CATEGORIES, DEFAULT_PAYMENT_METHOD, DEFAULT_SETTINGS } from '@/lib/defaults';
 import {
   TOTAL_BUDGET_ID,
   type Account,
@@ -7,6 +7,7 @@ import {
   type Budget,
   type Category,
   type Goal,
+  type PaymentMethod,
   type Transaction,
   type TransactionInput,
 } from '@/types';
@@ -14,6 +15,7 @@ import {
 /** ブラウザに保存するデータ全体。変更は常に新しいオブジェクトを返す（元は書き換えない） */
 export interface AppData {
   accounts: Account[];
+  paymentMethods: PaymentMethod[];
   categories: Category[];
   transactions: Transaction[];
   budgets: Budget[];
@@ -31,6 +33,7 @@ export function newId(): string {
 export function seedData(): AppData {
   return {
     accounts: [{ ...DEFAULT_ACCOUNT }],
+    paymentMethods: [{ ...DEFAULT_PAYMENT_METHOD }],
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
     transactions: [],
     budgets: [],
@@ -52,6 +55,63 @@ export function saveAccount(data: AppData, account: WithOptionalId<Account>): Ap
 /** 取引から参照されている可能性があるので、口座は消さずにアーカイブする */
 export function archiveAccount(data: AppData, id: string): AppData {
   return { ...data, accounts: data.accounts.map((a) => (a.id === id ? { ...a, archived: true } : a)) };
+}
+
+// ---- 支払い方法 ----
+
+export function savePaymentMethod(data: AppData, method: WithOptionalId<PaymentMethod>): AppData {
+  return { ...data, paymentMethods: upsert(data.paymentMethods, { ...method, id: method.id ?? newId() }) };
+}
+
+/** 過去の取引から参照されているので、支払い方法も消さずにアーカイブする */
+export function archivePaymentMethod(data: AppData, id: string): AppData {
+  return {
+    ...data,
+    paymentMethods: data.paymentMethods.map((m) => (m.id === id ? { ...m, archived: true } : m)),
+    settings:
+      data.settings.defaultPaymentMethodId === id ? { ...data.settings, defaultPaymentMethodId: null } : data.settings,
+  };
+}
+
+type LegacyData = Omit<AppData, 'paymentMethods' | 'settings'> & {
+  paymentMethods?: PaymentMethod[];
+  settings: Partial<AppSettings> & { defaultAccountId?: string | null };
+};
+
+/**
+ * 支払い方法がなかった頃のデータを今の形にする（読み込むたびに呼んでよい。2 回目以降は何もしない）。
+ * - 現金の口座に結びつけた「現金」を作る
+ * - 口座に登録していたカード番号の下4桁を、同じ名前の支払い方法（クレジットカード）に移す
+ * - 「入力時のデフォルト口座」を、その口座に結びついた支払い方法に置き換える
+ */
+export function migratePaymentMethods(data: LegacyData): AppData {
+  const { defaultAccountId, ...settings } = data.settings;
+  if (Array.isArray(data.paymentMethods)) {
+    return { ...data, paymentMethods: data.paymentMethods, settings: { ...DEFAULT_SETTINGS, ...settings } };
+  }
+  const methods: PaymentMethod[] = [];
+  const cash = data.accounts.find((a) => a.type === 'cash' && !a.archived);
+  if (cash) methods.push({ ...DEFAULT_PAYMENT_METHOD, accountId: cash.id });
+  for (const account of data.accounts) {
+    if (!account.cardLast4) continue;
+    methods.push({
+      id: newId(),
+      name: account.name,
+      kind: 'credit',
+      brand: null,
+      accountId: account.id,
+      cardLast4: account.cardLast4,
+      sortOrder: methods.length,
+      archived: account.archived,
+    });
+  }
+  const defaultMethod = methods.find((m) => m.accountId === defaultAccountId);
+  return {
+    ...data,
+    accounts: data.accounts.map(({ cardLast4: _cardLast4, ...a }) => a),
+    paymentMethods: methods,
+    settings: { ...DEFAULT_SETTINGS, ...settings, defaultPaymentMethodId: defaultMethod?.id ?? null },
+  };
 }
 
 // ---- カテゴリ ----

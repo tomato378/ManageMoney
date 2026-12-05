@@ -43,3 +43,20 @@ describe('バックアップ', () => {
     expect(backupFileName('2026-11-04')).toBe('managemoney-2026-11-04.json');
   });
 });
+
+describe('古いバックアップの読み込み', () => {
+  it('支払い方法がないデータは、読み込むときに支払い方法を作る', () => {
+    const { paymentMethods: _pm, ...old } = seedData();
+    const accounts = [
+      ...old.accounts,
+      { id: 'card', name: 'カード', type: 'credit', balance: 0, sortOrder: 1, archived: false, cardLast4: '4321' },
+    ];
+    const result = parseBackup(JSON.stringify({ app: 'managemoney', version: 1, data: { ...old, accounts } }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.paymentMethods.map((m) => [m.name, m.cardLast4])).toEqual([
+      ['現金', null],
+      ['カード', '4321'],
+    ]);
+  });
+});

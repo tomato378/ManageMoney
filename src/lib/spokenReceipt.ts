@@ -1,12 +1,6 @@
-import type { Account, Category } from '@/types';
-import {
-  buildMemo,
-  guessCategoryId,
-  matchPaymentAccount,
-  type PaymentInfo,
-  type PaymentMethod,
-  type ReceiptItem,
-} from './receipt';
+import type { Account, Category, PaymentMethod } from '@/types';
+import { buildMemo, guessCategoryId, type PaymentInfo, type ReceiptItem } from './receipt';
+import { resolveSpokenPayment } from './spokenPayment';
 import { findCategoryId, findSpokenDate, NUMBER_CHARS, parseJapaneseNumber } from './voice';
 
 /**
@@ -25,63 +19,15 @@ export interface SpokenReceipt {
   /** 入力欄に入れる金額：合計、なければ品目の値段の合計 */
   amount: number | null;
   payment: PaymentInfo;
+  /** 選んだ支払い方法 */
+  paymentMethodId: string | null;
+  /** 残高を動かす口座（支払い方法の引き落とし先、または名前を言った口座） */
   accountId: string | null;
   categoryId: string | null;
   memo: string;
 }
 
-/** 話したときの支払いの言い方（カタカナ読みも）→ 正式な名前と種類 */
-const SPOKEN_PAYMENTS: { brand: string | null; method: PaymentMethod; words: string[] }[] = [
-  { brand: 'QUICPay', method: 'emoney', words: ['QUICPay', 'QuickPay', 'クイックペイ', 'クイックペー'] },
-  { brand: 'iD', method: 'emoney', words: ['iD', 'ID', 'アイディー', 'アイディ'] },
-  { brand: 'Suica', method: 'emoney', words: ['Suica', 'スイカ'] },
-  { brand: 'PASMO', method: 'emoney', words: ['PASMO', 'パスモ'] },
-  { brand: 'ICOCA', method: 'emoney', words: ['ICOCA', 'イコカ'] },
-  { brand: 'nanaco', method: 'emoney', words: ['nanaco', 'ナナコ'] },
-  { brand: 'WAON', method: 'emoney', words: ['WAON', 'ワオン'] },
-  { brand: '楽天Edy', method: 'emoney', words: ['楽天Edy', 'Edy', 'エディ'] },
-  { brand: '楽天ペイ', method: 'qr', words: ['楽天ペイ'] },
-  { brand: 'PayPay', method: 'qr', words: ['PayPay', 'ペイペイ'] },
-  { brand: 'd払い', method: 'qr', words: ['d払い', 'ディー払い', 'D払い'] },
-  { brand: 'au PAY', method: 'qr', words: ['au PAY', 'auPAY', 'auペイ', 'エーユーペイ'] },
-  { brand: 'メルペイ', method: 'qr', words: ['メルペイ'] },
-  { brand: null, method: 'debit', words: ['デビット'] },
-  { brand: null, method: 'cash', words: ['現金', 'キャッシュ'] },
-  { brand: null, method: 'credit', words: ['クレジットカード', 'クレジット', 'カード'] },
-];
-
 const NUM = `[${NUMBER_CHARS}]+`;
-
-/** 英字の短い言葉（ID など）は単語として出てきたときだけ */
-function indexOfWord(text: string, word: string): number {
-  if (/^[A-Za-z ]+$/.test(word)) {
-    const m = new RegExp(`(^|[^A-Za-z])(${word})(?![A-Za-z])`).exec(text);
-    return m ? m.index + m[1].length : -1;
-  }
-  return text.indexOf(word);
-}
-
-/** 支払い方法と、そのために話した部分（文から取り除く）を探す */
-function findSpokenPayment(text: string): { payment: PaymentInfo; phrases: string[] } {
-  const phrases: string[] = [];
-  // カード番号：「クレジット 1234」「カードの番号は 1234」「末尾 1234」（円がつくものは値段なので除く）
-  const card = text.match(
-    new RegExp(`(?:クレジットカード|クレジット|カード|末尾|下4桁|下四桁|番号)[^0-9円]{0,8}?(\\d{4})(?![\\d,]|\\s*円)`),
-  );
-  const cardLast4 = card ? card[1] : null;
-  if (card) phrases.push(card[0]);
-
-  for (const rule of SPOKEN_PAYMENTS) {
-    for (const word of rule.words) {
-      const index = indexOfWord(text, word);
-      if (index < 0) continue;
-      phrases.push(word);
-      const method: PaymentMethod = cardLast4 && rule.method === 'cash' ? 'credit' : rule.method;
-      return { payment: { method, cardLast4, brand: rule.brand }, phrases };
-    }
-  }
-  return { payment: { method: cardLast4 ? 'credit' : null, cardLast4, brand: null }, phrases };
-}
 
 /** 「合計 278 円」「全部で 278 円」 */
 function findSpokenTotal(text: string): { total: number; phrase: string } | null {
@@ -109,7 +55,12 @@ function cleanName(text: string): string {
 
 export function parseSpokenReceipt(
   spoken: string,
-  { categories, accounts, today }: { categories: Category[]; accounts: Account[]; today: string },
+  {
+    categories,
+    accounts,
+    paymentMethods,
+    today,
+  }: { categories: Category[]; accounts: Account[]; paymentMethods: PaymentMethod[]; today: string },
 ): SpokenReceipt {
   let text = spoken
     .normalize('NFKC')
@@ -125,14 +76,10 @@ export function parseSpokenReceipt(
   if (date) cut(date.phrase);
   const total = findSpokenTotal(text);
   if (total) cut(total.phrase);
-  // 口座名をそのまま言ったとき（「楽天カードで払った」）はその口座（長い名前を優先）
-  const named = [...accounts]
-    .filter((a) => !a.archived)
-    .sort((a, b) => b.name.length - a.name.length)
-    .find((a) => text.includes(a.name));
-  if (named) cut(named.name);
-  const { payment, phrases } = findSpokenPayment(text);
-  phrases.forEach(cut);
+  // 支払い方法の名前・口座の名前・支払いの言い方（「クレジット 1234」「アイディー」）
+  const resolved = resolveSpokenPayment(text, { accounts, paymentMethods });
+  const { payment } = resolved;
+  resolved.phrases.forEach(cut);
   text = text.replace(/(?:で|を)?(?:支払い|払い|払った|払いました)(?:方法)?(?:は|が)?/g, ' | ');
 
   // 品目：「品名 値段円」。品名は前の品目（または店名）の後ろから値段の前まで
@@ -177,7 +124,8 @@ export function parseSpokenReceipt(
     total: total?.total ?? null,
     amount,
     payment,
-    accountId: named?.id ?? matchPaymentAccount(payment, accounts),
+    paymentMethodId: resolved.paymentMethodId,
+    accountId: resolved.accountId,
     categoryId,
     memo: buildMemo(
       storeName || null,

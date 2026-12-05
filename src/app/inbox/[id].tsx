@@ -28,7 +28,7 @@ const ZOOMS = [1, 2, 3];
 export default function InboxReceiptScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const receipts = useReceiptInbox();
-  const { categories, accounts, settings } = useData();
+  const { categories, accounts, paymentMethods, entryDefaults } = useData();
   const url = useReceiptImageUrl(id);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [transcript, setTranscript] = useState('');
@@ -57,14 +57,16 @@ export default function InboxReceiptScreen() {
   }
 
   const takenDate = toDateString(new Date(receipt.createdAt));
-  const parsed = parseSpokenReceipt(transcript, { categories, accounts, today: today() });
-  const base = emptyTransaction('expense', settings.defaultAccountId);
+  const parsed = parseSpokenReceipt(transcript, { categories, accounts, paymentMethods, today: today() });
+  const base = emptyTransaction('expense', entryDefaults);
   const initial: TransactionInput = {
     ...base,
     amount: parsed.amount ?? 0,
     // 日付を言わなければ、写真を撮った日（買ってすぐ撮るので購入日のはず）
     date: parsed.date ?? takenDate,
     categoryId: parsed.categoryId,
+    // 話した支払い方法（なければデフォルト）。口座の名前を言ったときは口座だけ
+    paymentMethodId: parsed.paymentMethodId ?? (parsed.accountId ? null : base.paymentMethodId),
     accountId: parsed.accountId ?? base.accountId,
     memo: parsed.memo,
   };
@@ -83,7 +85,10 @@ export default function InboxReceiptScreen() {
   const viewerWidth = Math.min(windowWidth, CONTENT_MAX_WIDTH) - spacing.lg * 2;
   const viewerHeight = Math.round(windowHeight * 0.38);
   const payment = describePayment(parsed.payment);
-  const account = accounts.find((a) => a.id === parsed.accountId);
+  // 「→ 楽天カード（QUICPay）」のように、選ばれた支払い方法（なければ口座）の名前
+  const chosen =
+    paymentMethods.find((m) => m.id === parsed.paymentMethodId)?.name ??
+    accounts.find((a) => a.id === parsed.accountId)?.name;
 
   return (
     <View style={styles.flex}>
@@ -162,7 +167,14 @@ export default function InboxReceiptScreen() {
                 }
               />
               <Summary label="合計" value={parsed.amount !== null ? formatYen(parsed.amount) : null} />
-              <Summary label="支払い" value={payment ? `${payment}${account ? ` → ${account.name}` : ''}` : null} />
+              <Summary
+                label="支払い"
+                value={
+                  payment || chosen
+                    ? `${payment ?? ''}${chosen && chosen !== payment ? ` → ${chosen}` : ''}`.trim()
+                    : null
+                }
+              />
             </Card>
           ) : null}
 

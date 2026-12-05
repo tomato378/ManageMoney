@@ -1,5 +1,5 @@
 import { DEFAULT_CATEGORIES } from '../defaults';
-import type { Account } from '@/types';
+import type { PaymentMethod } from '@/types';
 import {
   buildMemo,
   cardRereadLine,
@@ -8,7 +8,8 @@ import {
   findItems,
   findPayment,
   guessCategoryId,
-  matchPaymentAccount,
+  findPaymentMethodByName,
+  matchPaymentMethod,
   normalizeLine,
   parseReceipt,
   parseReceiptParts,
@@ -261,52 +262,100 @@ describe('findPayment', () => {
   });
 });
 
-describe('matchPaymentAccount', () => {
-  const account = (a: Partial<Account>): Account => ({
+describe('matchPaymentMethod', () => {
+  const method = (m: Partial<PaymentMethod>): PaymentMethod => ({
     id: 'x',
     name: 'x',
-    type: 'bank',
-    balance: 0,
+    kind: 'credit',
+    brand: null,
+    accountId: null,
+    cardLast4: null,
     sortOrder: 0,
     archived: false,
-    ...a,
+    ...m,
   });
-  const accounts = [
-    account({ id: 'cash', name: '財布', type: 'cash' }),
-    account({ id: 'rakuten', name: '楽天カード', type: 'credit', cardLast4: '1234' }),
-    account({ id: 'smbc', name: '三井住友カード', type: 'credit', cardLast4: '5678' }),
-    account({ id: 'paypay', name: 'PayPay残高', type: 'other' }),
-    account({ id: 'old', name: '昔のカード', type: 'credit', cardLast4: '9999', archived: true }),
+  const methods = [
+    method({ id: 'cash', name: '現金', kind: 'cash', accountId: 'wallet' }),
+    method({ id: 'rakuten', name: '楽天カード', cardLast4: '1234', accountId: 'rakuten-card' }),
+    method({ id: 'quic', name: 'QUICPay（JCB）', kind: 'touch', brand: 'QUICPay', accountId: 'jcb-card' }),
+    method({ id: 'id', name: 'スマホの iD', kind: 'touch', brand: 'iD', cardLast4: '5678', accountId: 'smbc-card' }),
+    method({ id: 'olive-credit', name: 'Olive クレジット', brand: 'Olive', accountId: 'olive-card' }),
+    method({ id: 'olive-debit', name: 'Olive デビット', kind: 'debit', brand: 'Olive', accountId: 'smbc-bank' }),
+    method({ id: 'paypay', name: 'PayPay', kind: 'qr', accountId: 'paypay-balance' }),
+    method({ id: 'old', name: '昔のカード', cardLast4: '9999', archived: true }),
   ];
+  const id = (payment: Parameters<typeof matchPaymentMethod>[0], list = methods) =>
+    matchPaymentMethod(payment, list)?.id ?? null;
 
-  it('下4桁が登録された口座を選ぶ', () => {
-    expect(matchPaymentAccount({ method: 'credit', cardLast4: '5678', brand: 'VISA' }, accounts)).toBe('smbc');
+  it('下4桁が登録された支払い方法を選ぶ', () => {
+    expect(id({ method: 'credit', cardLast4: '1234', brand: 'VISA' })).toBe('rakuten');
+    expect(id({ method: 'credit', cardLast4: '5678', brand: null })).toBe('id');
   });
 
-  it('ブランド名が口座名に入っていればその口座', () => {
-    expect(matchPaymentAccount({ method: 'qr', cardLast4: null, brand: 'PayPay' }, accounts)).toBe('paypay');
+  it('ブランド（iD・QUICPay）で選ぶ', () => {
+    expect(id({ method: 'emoney', cardLast4: null, brand: 'iD' })).toBe('id');
+    expect(id({ method: 'emoney', cardLast4: null, brand: 'QUICPay' })).toBe('quic');
   });
 
-  it('現金なら現金の口座', () => {
-    expect(matchPaymentAccount({ method: 'cash', cardLast4: null, brand: null }, accounts)).toBe('cash');
+  it('ブランドが名前に入っていれば選ぶ', () => {
+    expect(id({ method: 'qr', cardLast4: null, brand: 'PayPay' })).toBe('paypay');
+  });
+
+  it('同じブランドが複数あれば種類（クレジット・デビット）で選ぶ', () => {
+    expect(id({ method: 'credit', cardLast4: null, brand: 'Olive' })).toBe('olive-credit');
+    expect(id({ method: 'debit', cardLast4: null, brand: 'Olive' })).toBe('olive-debit');
+  });
+
+  it('現金なら現金の支払い方法', () => {
+    expect(id({ method: 'cash', cardLast4: null, brand: null })).toBe('cash');
   });
 
   it('知らない下4桁なら別のカードを勝手に選ばない', () => {
-    expect(matchPaymentAccount({ method: 'credit', cardLast4: '0000', brand: null }, accounts)).toBeNull();
+    expect(id({ method: 'credit', cardLast4: '0000', brand: null })).toBeNull();
   });
 
-  it('アーカイブした口座は選ばない', () => {
-    expect(matchPaymentAccount({ method: 'credit', cardLast4: '9999', brand: null }, accounts)).toBeNull();
+  it('アーカイブした支払い方法は選ばない', () => {
+    expect(id({ method: 'credit', cardLast4: '9999', brand: null })).toBeNull();
   });
 
-  it('番号がなくてもクレジット口座が1つだけならそれ', () => {
-    const one = [accounts[0], accounts[1]];
-    expect(matchPaymentAccount({ method: 'credit', cardLast4: null, brand: 'VISA' }, one)).toBe('rakuten');
-    expect(matchPaymentAccount({ method: 'credit', cardLast4: null, brand: 'VISA' }, accounts)).toBeNull();
+  it('番号がなくてもクレジットの支払い方法が1つだけならそれ', () => {
+    const one = [methods[0], methods[1]];
+    expect(id({ method: 'credit', cardLast4: null, brand: 'VISA' }, one)).toBe('rakuten');
+    expect(id({ method: 'credit', cardLast4: null, brand: 'VISA' })).toBeNull();
   });
 
   it('何も分からなければ null', () => {
-    expect(matchPaymentAccount({ method: null, cardLast4: null, brand: null }, accounts)).toBeNull();
+    expect(id({ method: null, cardLast4: null, brand: null })).toBeNull();
+  });
+});
+
+describe('findPaymentMethodByName', () => {
+  it('空白の有無に関係なく、長い名前を優先して見つける', () => {
+    const methods = [
+      {
+        id: 'a',
+        name: 'Olive',
+        kind: 'credit',
+        brand: 'Olive',
+        accountId: null,
+        cardLast4: null,
+        sortOrder: 0,
+        archived: false,
+      },
+      {
+        id: 'b',
+        name: 'Olive デビット',
+        kind: 'debit',
+        brand: 'Olive',
+        accountId: null,
+        cardLast4: null,
+        sortOrder: 1,
+        archived: false,
+      },
+    ] satisfies PaymentMethod[];
+    expect(findPaymentMethodByName('パン 200円 Oliveデビットで', methods)?.id).toBe('b');
+    expect(findPaymentMethodByName('パン 200円 Oliveで', methods)?.id).toBe('a');
+    expect(findPaymentMethodByName('パン 200円', methods)).toBeNull();
   });
 });
 

@@ -13,13 +13,12 @@ import { colors } from '@/ui/theme';
 
 export default function AccountEditScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { accounts, settings } = useData();
+  const { accounts, paymentMethods } = useData();
   const existing = accounts.find((a) => a.id === id) ?? null;
 
   const [name, setName] = useState(existing?.name ?? '');
   const [type, setType] = useState<AccountType>(existing?.type ?? 'bank');
   const [balanceText, setBalanceText] = useState(existing ? String(existing.balance) : '');
-  const [cardLast4, setCardLast4] = useState(existing?.cardLast4 ?? '');
 
   function save() {
     if (!name.trim()) {
@@ -27,16 +26,6 @@ export default function AccountEditScreen() {
       return;
     }
     const balance = parseAmount(balanceText, { allowNegative: true }) ?? 0;
-    const last4 = cardLast4.normalize('NFKC').replace(/\D/g, '');
-    if (last4 && last4.length !== 4) {
-      notify('カード番号は下4桁の数字を入力してください');
-      return;
-    }
-    const usedBy = accounts.find((a) => a.id !== existing?.id && last4 && a.cardLast4 === last4);
-    if (usedBy) {
-      notify(`下4桁 ${last4} は「${usedBy.name}」に登録されています`);
-      return;
-    }
 
     saveAccount({
       id: existing?.id,
@@ -45,15 +34,18 @@ export default function AccountEditScreen() {
       balance,
       sortOrder: existing?.sortOrder ?? accounts.length,
       archived: false,
-      cardLast4: last4 || null,
     });
     router.back();
   }
 
   async function remove() {
     if (!existing) return;
-    if (existing.id === settings.defaultAccountId) {
-      notify('入力時のデフォルト口座は削除できません', '設定で別の口座に変えてから削除してください');
+    const linked = paymentMethods.filter((m) => m.accountId === existing.id);
+    if (linked.length > 0) {
+      notify(
+        'この口座は支払い方法の引き落とし先になっています',
+        `${linked.map((m) => `「${m.name}」`).join('')}の引き落とし口座を変えるか、支払い方法を削除してから削除してください。`,
+      );
       return;
     }
     if (!(await confirmAsync(`「${existing.name}」を削除しますか？`, '過去の取引は残ります。'))) return;
@@ -88,21 +80,10 @@ export default function AccountEditScreen() {
           placeholder="0"
         />
       </Field>
-      {type !== 'cash' ? (
-        <Field label="カード番号の下4桁（任意）">
-          <Input
-            value={cardLast4}
-            onChangeText={setCardLast4}
-            keyboardType="number-pad"
-            maxLength={4}
-            placeholder="例：1234"
-          />
-          <Text style={styles.hint}>
-            レシートの「****-****-****-1234」のような番号から、この口座で払ったと自動で判断します。PayPay・Suica
-            などは、口座名にその名前を入れておくと自動で選ばれます。
-          </Text>
-        </Field>
-      ) : null}
+      <Text style={styles.hint}>
+        カード番号の下4桁や、QUICPay・iD・Olive
+        などの「払い方」は、資産タブの「支払い方法」に登録して、この口座に結びつけます。
+      </Text>
       <Button title="保存する" onPress={save} />
       {existing ? <Button title="削除する" variant="danger" onPress={remove} /> : null}
     </Screen>

@@ -3,12 +3,12 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { totalAssets, totalsByAccountType } from '@/lib/calc';
-import { ACCOUNT_TYPES } from '@/lib/defaults';
-import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle } from '@/ui/components';
+import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
+import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
-  const { accounts } = useData();
+  const { accounts, paymentMethods } = useData();
   const totals = totalsByAccountType(accounts);
 
   return (
@@ -41,6 +41,46 @@ export default function AccountsScreen() {
         <Text style={styles.hint}>
           証券や暗号資産など値動きがあるものは、口座をタップして現在の評価額に書き換えてください。
         </Text>
+
+        <Card>
+          <SectionTitle
+            title="支払い方法"
+            action={
+              <TextLink
+                title="＋ 追加"
+                onPress={() => router.push({ pathname: '/payment-method/[id]', params: { id: 'new' } })}
+              />
+            }
+          />
+          <Text style={styles.cardHint}>
+            QUICPay・iD・Olive
+            など「何で払ったか」を登録し、引き落とし先の口座に結びつけます。支出の入力やレシートの登録では、ここで登録した支払い方法を選びます。口座間の移動・振込・カードの引き落としは「振替」で記録します。
+          </Text>
+          {paymentMethods.length === 0 ? <Empty message="まだ登録されていません" /> : null}
+          {paymentMethods.map((m) => {
+            const account = accounts.find((a) => a.id === m.accountId);
+            return (
+              <Row
+                key={m.id}
+                onPress={() => router.push({ pathname: '/payment-method/[id]', params: { id: m.id } })}
+                left={
+                  <IconBadge
+                    icon={PAYMENT_METHOD_KINDS.find((k) => k.kind === m.kind)?.icon ?? 'card'}
+                    color={colors.transfer}
+                  />
+                }
+                title={m.name}
+                subtitle={[
+                  paymentMethodKindLabel(m.kind),
+                  m.cardLast4 ? `末尾 ${m.cardLast4}` : null,
+                  account ? `→ ${account.name}` : '→ 口座未設定',
+                ]
+                  .filter(Boolean)
+                  .join('・')}
+              />
+            );
+          })}
+        </Card>
       </Screen>
       <Fab onPress={() => router.push({ pathname: '/account/[id]', params: { id: 'new' } })} label="口座を追加" />
     </View>
@@ -51,4 +91,5 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   label: { fontSize: 13, color: colors.subText },
   hint: { fontSize: 12, color: colors.subText, paddingHorizontal: spacing.xs },
+  cardHint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
 });

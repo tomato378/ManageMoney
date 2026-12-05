@@ -1,4 +1,4 @@
-import type { Account } from '@/types';
+import type { Account, PaymentMethod } from '@/types';
 import { DEFAULT_CATEGORIES } from '../defaults';
 import { parseJapaneseNumber, parseVoiceInput } from '../voice';
 
@@ -15,12 +15,29 @@ const account = (a: Partial<Account>): Account => ({
 });
 const ACCOUNTS = [
   account({ id: 'cash', name: '財布', type: 'cash' }),
-  account({ id: 'rakuten', name: '楽天カード', type: 'credit', cardLast4: '1234' }),
+  account({ id: 'rakuten', name: '楽天カード', type: 'credit' }),
   account({ id: 'bank', name: 'みずほ銀行', type: 'bank' }),
-  account({ id: 'paypay', name: 'PayPay', type: 'other' }),
+  account({ id: 'paypay', name: 'PayPay残高', type: 'other' }),
 ];
-const parse = (text: string, accounts = ACCOUNTS) =>
-  parseVoiceInput(text, { categories: DEFAULT_CATEGORIES, accounts, today: TODAY });
+const method = (m: Partial<PaymentMethod>): PaymentMethod => ({
+  id: 'x',
+  name: 'x',
+  kind: 'credit',
+  brand: null,
+  accountId: null,
+  cardLast4: null,
+  sortOrder: 0,
+  archived: false,
+  ...m,
+});
+const METHODS = [
+  method({ id: 'pm-cash', name: '現金', kind: 'cash', accountId: 'cash' }),
+  method({ id: 'pm-rakuten', name: '楽天カード', kind: 'credit', cardLast4: '1234', accountId: 'rakuten' }),
+  method({ id: 'pm-paypay', name: 'PayPay', kind: 'qr', brand: 'PayPay', accountId: 'paypay' }),
+  method({ id: 'pm-olive-debit', name: 'Olive デビット', kind: 'debit', brand: 'Olive', accountId: 'bank' }),
+];
+const parse = (text: string, paymentMethods = METHODS) =>
+  parseVoiceInput(text, { categories: DEFAULT_CATEGORIES, accounts: ACCOUNTS, paymentMethods, today: TODAY });
 
 describe('parseJapaneseNumber', () => {
   it('数字と漢数字', () => {
@@ -49,6 +66,7 @@ describe('parseVoiceInput', () => {
       amount: 500,
       date: '2026-12-04',
       categoryId: 'food',
+      paymentMethodId: 'pm-rakuten',
       accountId: 'rakuten',
       memo: 'コンビニでおにぎり',
     });
@@ -100,8 +118,18 @@ describe('parseVoiceInput', () => {
   });
 
   it('カードが複数でどれか分からなければ口座は入れない', () => {
-    const twoCards = [...ACCOUNTS, account({ id: 'smbc', name: '三井住友カード', type: 'credit' })];
+    const twoCards = [...METHODS, method({ id: 'pm-smbc', name: '三井住友カード', kind: 'credit' })];
     expect(parse('ガソリン 5000円 カードで', twoCards).accountId).toBeUndefined();
+    expect(parse('ガソリン 5000円 カードで', twoCards).paymentMethodId).toBeUndefined();
+  });
+
+  it('支払い方法の名前・ブランドの読み方（オリーブ デビット）で選び、残高は引き落とし口座で動く', () => {
+    expect(parse('パン 300円 オリーブ デビット')).toMatchObject({
+      paymentMethodId: 'pm-olive-debit',
+      accountId: 'bank',
+      memo: 'パン',
+    });
+    expect(parse('パン 300円 Olive デビットで')).toMatchObject({ paymentMethodId: 'pm-olive-debit' });
   });
 
   it('金額が分からなければ金額は入れず、メモに残す', () => {

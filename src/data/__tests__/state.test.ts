@@ -7,6 +7,9 @@ import {
   saveBudget,
   saveTransaction,
   seedData,
+  archivePaymentMethod,
+  migratePaymentMethods,
+  savePaymentMethod,
   type AppData,
 } from '../state';
 
@@ -125,5 +128,100 @@ describe('カテゴリと予算', () => {
       { id: 'total', categoryId: null, monthlyAmount: 60000 },
       { id: 'food', categoryId: 'food', monthlyAmount: 30000 },
     ]);
+  });
+});
+
+describe('支払い方法', () => {
+  it('初期データに「現金」→ 財布 があり、デフォルトになっている', () => {
+    const data = seedData();
+    expect(data.paymentMethods).toEqual([
+      expect.objectContaining({ id: 'cash', name: '現金', kind: 'cash', accountId: 'cash' }),
+    ]);
+    expect(data.settings.defaultPaymentMethodId).toBe('cash');
+  });
+
+  it('支払い方法で払うと、残高は引き落とし先の口座で動く（カードの未払い）', () => {
+    let data = saveAccount(withBank(), {
+      id: 'jcb',
+      name: 'JCBカード',
+      type: 'credit',
+      balance: 0,
+      sortOrder: 2,
+      archived: false,
+    });
+    data = savePaymentMethod(data, {
+      id: 'quic',
+      name: 'QUICPay',
+      kind: 'touch',
+      brand: 'QUICPay',
+      accountId: 'jcb',
+      cardLast4: null,
+      sortOrder: 1,
+      archived: false,
+    });
+    data = saveTransaction(data, null, { ...expense, paymentMethodId: 'quic', accountId: 'jcb' });
+    expect(balance(data, 'jcb')).toBe(-1200);
+    expect(data.transactions[0].paymentMethodId).toBe('quic');
+    // 引き落とし日：銀行 → カード の振替で未払いが 0 に戻る
+    data = saveTransaction(data, null, {
+      ...expense,
+      kind: 'transfer',
+      categoryId: null,
+      accountId: 'bank',
+      toAccountId: 'jcb',
+      paymentMethodId: null,
+    });
+    expect(balance(data, 'jcb')).toBe(0);
+    expect(balance(data, 'bank')).toBe(98800);
+  });
+
+  it('アーカイブするとデフォルトからも外れる', () => {
+    const data = archivePaymentMethod(seedData(), 'cash');
+    expect(data.paymentMethods[0].archived).toBe(true);
+    expect(data.settings.defaultPaymentMethodId).toBeNull();
+  });
+});
+
+describe('migratePaymentMethods（支払い方法がなかった頃のデータ）', () => {
+  const legacy = () => {
+    const { paymentMethods: _pm, settings, ...rest } = seedData();
+    const { defaultPaymentMethodId: _d, ...oldSettings } = settings;
+    return {
+      ...rest,
+      accounts: [
+        ...rest.accounts,
+        {
+          id: 'rakuten',
+          name: '楽天カード',
+          type: 'credit' as const,
+          balance: -500,
+          sortOrder: 1,
+          archived: false,
+          cardLast4: '1234',
+        },
+      ],
+      settings: { ...oldSettings, defaultAccountId: 'cash' },
+    };
+  };
+
+  it('現金と、下4桁を登録していたカードを支払い方法にする', () => {
+    const data = migratePaymentMethods(legacy());
+    expect(data.paymentMethods).toEqual([
+      expect.objectContaining({ name: '現金', kind: 'cash', accountId: 'cash' }),
+      expect.objectContaining({ name: '楽天カード', kind: 'credit', accountId: 'rakuten', cardLast4: '1234' }),
+    ]);
+    expect(data.accounts.some((a) => 'cardLast4' in a)).toBe(false);
+    expect(data.accounts.find((a) => a.id === 'rakuten')?.balance).toBe(-500);
+  });
+
+  it('デフォルトの口座は、その口座に結びついた支払い方法になる', () => {
+    const data = migratePaymentMethods(legacy());
+    expect(data.settings).not.toHaveProperty('defaultAccountId');
+    expect(data.settings.defaultPaymentMethodId).toBe(data.paymentMethods[0].id);
+  });
+
+  it('2 回読み込んでも増えない', () => {
+    const once = migratePaymentMethods(legacy());
+    expect(migratePaymentMethods(once).paymentMethods).toEqual(once.paymentMethods);
   });
 });

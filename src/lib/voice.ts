@@ -1,6 +1,7 @@
-import type { Account, Category, TransactionKind } from '@/types';
+import type { Account, Category, PaymentMethod, TransactionKind } from '@/types';
 import { addDays, addMonths, toDateString } from './date';
-import { findPayment, guessCategoryId, matchPaymentAccount } from './receipt';
+import { guessCategoryId } from './receipt';
+import { resolveSpokenPayment } from './spokenPayment';
 
 /**
  * 話した文（音声認識の結果）から取引の内容を取り出す。
@@ -13,6 +14,9 @@ export interface VoiceResult {
   /** YYYY-MM-DD */
   date?: string;
   categoryId?: string;
+  /** 支出で使った支払い方法 */
+  paymentMethodId?: string;
+  /** 残高を動かす口座（支払い方法の引き落とし先、または名前を言った口座） */
   accountId?: string;
   memo: string;
 }
@@ -217,20 +221,6 @@ export function findCategoryId(text: string, kind: TransactionKind, categories: 
   return kind === 'expense' ? guessCategoryId(text, candidates) : null;
 }
 
-function findAccount(text: string, accounts: Account[]): { accountId: string; phrase: string } | null {
-  const active = accounts.filter((a) => !a.archived);
-  // 1. 口座名をそのまま言った（長い名前を優先）
-  const byName = [...active].sort((a, b) => b.name.length - a.name.length).find((a) => text.includes(a.name));
-  if (byName) return { accountId: byName.id, phrase: byName.name };
-  // 2. 「現金で」「カードで」「PayPay で」など
-  const payment = findPayment([text]);
-  if (!payment.method && /カード/.test(text)) payment.method = 'credit';
-  const accountId = matchPaymentAccount(payment, active);
-  if (!accountId) return null;
-  const phrase = text.match(/現金|クレジットカード|クレジット|カード|PayPay|Suica|ペイペイ/i)?.[0] ?? '';
-  return { accountId, phrase };
-}
-
 /** メモに残す部分：金額・日付・支払い方法の言い回しを取り除いた残り */
 function cleanMemo(text: string, phrases: string[]): string {
   let memo = text;
@@ -247,20 +237,27 @@ function cleanMemo(text: string, phrases: string[]): string {
 
 export function parseVoiceInput(
   spoken: string,
-  { categories, accounts, today }: { categories: Category[]; accounts: Account[]; today: string },
+  {
+    categories,
+    accounts,
+    paymentMethods,
+    today,
+  }: { categories: Category[]; accounts: Account[]; paymentMethods: PaymentMethod[]; today: string },
 ): VoiceResult {
   const text = spoken.normalize('NFKC').trim();
   const kind: TransactionKind = INCOME_WORDS.some((w) => text.includes(w)) ? 'income' : 'expense';
   const amount = findAmount(text);
   const date = findSpokenDate(text, today);
-  const account = findAccount(text, accounts);
+  // 支払い方法の名前・口座の名前・「現金」「カード」「アイディー」などから
+  const payment = resolveSpokenPayment(text, { accounts, paymentMethods });
   const categoryId = findCategoryId(text, kind, categories);
   return {
     kind,
     ...(amount ? { amount: amount.amount } : {}),
     ...(date ? { date: date.date } : {}),
     ...(categoryId ? { categoryId } : {}),
-    ...(account ? { accountId: account.accountId } : {}),
-    memo: cleanMemo(text, [amount?.phrase ?? '', date?.phrase ?? '', account?.phrase ?? '']),
+    ...(kind === 'expense' && payment.paymentMethodId ? { paymentMethodId: payment.paymentMethodId } : {}),
+    ...(payment.accountId ? { accountId: payment.accountId } : {}),
+    memo: cleanMemo(text, [amount?.phrase ?? '', date?.phrase ?? '', ...payment.phrases]),
   };
 }

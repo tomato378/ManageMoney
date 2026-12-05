@@ -8,8 +8,29 @@ export interface Account {
   balance: number;
   sortOrder: number;
   archived: boolean;
-  /** カード番号の下4桁。レシートのカード番号から支払った口座を選ぶのに使う（任意） */
+  /** 旧データのみ：カード番号の下4桁（今は支払い方法に登録する。読み込み時に支払い方法へ移す） */
   cardLast4?: string | null;
+}
+
+/** 支払い方法の種類 */
+export type PaymentMethodKind = 'credit' | 'touch' | 'qr' | 'debit' | 'cash' | 'other';
+
+/**
+ * 支払い方法（QUICPay・iD・Olive・現金など、払うときに思い出す「何で払ったか」）。
+ * どれも引き落とし先・チャージ元の口座（accountId）に結びつき、残高はその口座で動く。
+ */
+export interface PaymentMethod {
+  id: string;
+  name: string;
+  kind: PaymentMethodKind;
+  /** iD・QUICPay・PayPay・Olive など（任意）。レシートや話した内容から選ぶのに使う */
+  brand: string | null;
+  /** 引き落とし先・チャージ元の口座 */
+  accountId: string | null;
+  /** カード番号の下4桁（任意） */
+  cardLast4: string | null;
+  sortOrder: number;
+  archived: boolean;
 }
 
 export type CategoryKind = 'income' | 'expense';
@@ -36,6 +57,8 @@ export interface Transaction {
   accountId: string | null;
   /** 振替の移動先 */
   toAccountId: string | null;
+  /** 支出で使った支払い方法（残高は accountId で動く。古いデータにはない） */
+  paymentMethodId?: string | null;
   /** YYYY-MM-DD */
   date: string;
   memo: string;
@@ -67,8 +90,8 @@ export interface Goal {
 export interface AppSettings {
   /** ホームのクイック入力ボタンに出す支出カテゴリ（最大4つ） */
   quickCategoryIds: string[];
-  /** 入力時に最初から選ばれている口座 */
-  defaultAccountId: string | null;
+  /** 支出の入力時に最初から選ばれている支払い方法 */
+  defaultPaymentMethodId: string | null;
 }
 
 export const TOTAL_BUDGET_ID = 'total';

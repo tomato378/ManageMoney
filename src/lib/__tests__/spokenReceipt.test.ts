@@ -1,4 +1,4 @@
-import type { Account } from '@/types';
+import type { Account, PaymentMethod } from '@/types';
 import { DEFAULT_CATEGORIES } from '../defaults';
 import { parseSpokenReceipt } from '../spokenReceipt';
 
@@ -12,15 +12,40 @@ const account = (a: Partial<Account>): Account => ({
   archived: false,
   ...a,
 });
+// 口座（お金の置き場所）
 const ACCOUNTS = [
   account({ id: 'cash', name: '財布', type: 'cash' }),
-  account({ id: 'rakuten', name: '楽天カード', type: 'credit', cardLast4: '1234' }),
-  account({ id: 'smbc', name: '三井住友カード iD', type: 'credit', cardLast4: '5678' }),
-  account({ id: 'quic', name: 'JCB QUICPay', type: 'credit' }),
-  account({ id: 'paypay', name: 'PayPay', type: 'other' }),
+  account({ id: 'rakuten', name: '楽天カード', type: 'credit' }),
+  account({ id: 'smbc', name: '三井住友カード', type: 'credit' }),
+  account({ id: 'quic', name: 'JCBカード', type: 'credit' }),
+  account({ id: 'paypay', name: 'PayPay残高', type: 'other' }),
+];
+const method = (m: Partial<PaymentMethod>): PaymentMethod => ({
+  id: 'x',
+  name: 'x',
+  kind: 'credit',
+  brand: null,
+  accountId: null,
+  cardLast4: null,
+  sortOrder: 0,
+  archived: false,
+  ...m,
+});
+// 支払い方法（何で払ったか）→ 引き落とし先の口座
+const METHODS = [
+  method({ id: 'pm-cash', name: '現金', kind: 'cash', accountId: 'cash' }),
+  method({ id: 'pm-rakuten', name: '楽天カード', cardLast4: '1234', accountId: 'rakuten' }),
+  method({ id: 'pm-id', name: 'iD（三井住友）', kind: 'touch', brand: 'iD', cardLast4: '5678', accountId: 'smbc' }),
+  method({ id: 'pm-quic', name: 'QUICPay（JCB）', kind: 'touch', brand: 'QUICPay', accountId: 'quic' }),
+  method({ id: 'pm-paypay', name: 'PayPay', kind: 'qr', brand: 'PayPay', accountId: 'paypay' }),
 ];
 const parse = (text: string) =>
-  parseSpokenReceipt(text, { categories: DEFAULT_CATEGORIES, accounts: ACCOUNTS, today: TODAY });
+  parseSpokenReceipt(text, {
+    categories: DEFAULT_CATEGORIES,
+    accounts: ACCOUNTS,
+    paymentMethods: METHODS,
+    today: TODAY,
+  });
 
 describe('parseSpokenReceipt', () => {
   it('店名・日付・品目・合計・カード番号', () => {
@@ -34,6 +59,7 @@ describe('parseSpokenReceipt', () => {
       total: 278,
       amount: 278,
       payment: { method: 'credit', cardLast4: '1234', brand: null },
+      paymentMethodId: 'pm-rakuten',
       accountId: 'rakuten',
       categoryId: 'food',
       memo: 'セブンイレブン：おにぎり、お茶',
@@ -52,6 +78,7 @@ describe('parseSpokenReceipt', () => {
       total: null,
       amount: 380,
       payment: { method: 'emoney', brand: 'iD' },
+      paymentMethodId: 'pm-id',
       accountId: 'smbc',
     });
   });
@@ -90,7 +117,8 @@ describe('parseSpokenReceipt', () => {
     const r = parse('ドンキ 掃除機 4980円 カード 9999');
     expect(r.items).toEqual([{ name: '掃除機', price: 4980 }]);
     expect(r.payment).toEqual({ method: 'credit', cardLast4: '9999', brand: null });
-    expect(r.accountId).toBeNull(); // 9999 はどの口座にも登録されていない
+    expect(r.accountId).toBeNull(); // 9999 はどの支払い方法にも登録されていない
+    expect(r.paymentMethodId).toBeNull();
   });
 
   it('「店は〜」「日付は〜」と項目名を言っても読める', () => {

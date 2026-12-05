@@ -6,7 +6,7 @@ import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
 
 export default function TransactionEditScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { transactions, settings } = useData();
+  const { transactions, entryDefaults } = useData();
   const isNew = id === 'new';
   const before = isNew ? null : (transactions.find((t) => t.id === id) ?? null);
 
@@ -18,7 +18,7 @@ export default function TransactionEditScreen() {
       ) : (
         <TransactionForm
           before={before}
-          initial={before ?? emptyTransaction('expense', settings.defaultAccountId)}
+          initial={before ?? emptyTransaction('expense', entryDefaults)}
           onDone={() => router.back()}
         />
       )}

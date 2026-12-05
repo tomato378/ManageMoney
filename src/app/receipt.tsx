@@ -10,11 +10,11 @@ import {
   buildMemo,
   describePayment,
   guessCategoryId,
-  matchPaymentAccount,
+  matchPaymentMethod,
   parseReceiptParts,
   type ReceiptPhotos,
 } from '@/lib/receipt';
-import type { Account, TransactionInput } from '@/types';
+import type { PaymentMethod, TransactionInput } from '@/types';
 import { CardRegisterPrompt } from '@/ui/CardRegisterPrompt';
 import { Button, Card, ProgressBar, Screen } from '@/ui/components';
 import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
@@ -59,13 +59,13 @@ const EMPTY_STEPS: Record<StepKey, StepState> = {
 };
 
 /** 1 枚分の読み取り結果を短い文で表す（読めなければ null） */
-function summaryOf(key: StepKey, text: string, accounts: Account[]): string | null {
+function summaryOf(key: StepKey, text: string, paymentMethods: PaymentMethod[]): string | null {
   const result = parseReceiptParts({ [key]: text }, today());
   if (key === 'payment') {
     const description = describePayment(result.payment);
     if (!description) return null;
-    const account = accounts.find((a) => a.id === matchPaymentAccount(result.payment, accounts));
-    return account ? `${description} → ${account.name}` : description;
+    const method = matchPaymentMethod(result.payment, paymentMethods);
+    return method && method.name !== description ? `${description} → ${method.name}` : description;
   }
   if (key === 'store') {
     const parts = [result.storeName && `店名：${result.storeName}`, result.date && `日付：${formatDate(result.date)}`];
@@ -82,7 +82,7 @@ function summaryOf(key: StepKey, text: string, accounts: Account[]): string | nu
  * それぞれ読み取った結果を合わせて入力フォームに入れる。どれかを飛ばしてもよい。
  */
 export default function ReceiptScreen() {
-  const { categories, settings, accounts } = useData();
+  const { categories, entryDefaults, paymentMethods } = useData();
   const [steps, setSteps] = useState(EMPTY_STEPS);
   // 読み取り結果が変わるたびにフォームを作り直して初期値を入れ直す
   const [formKey, setFormKey] = useState(0);
@@ -133,7 +133,8 @@ export default function ReceiptScreen() {
   }
   const hasResult = Object.keys(texts).length > 0;
   const result = parseReceiptParts(texts, today());
-  const base = emptyTransaction('expense', settings.defaultAccountId);
+  const base = emptyTransaction('expense', entryDefaults);
+  const method = matchPaymentMethod(result.payment, paymentMethods);
   const initial: TransactionInput = {
     ...base,
     amount: result.amount ?? 0,
@@ -143,8 +144,9 @@ export default function ReceiptScreen() {
       result.items.map((i) => i.name),
     ),
     categoryId: guessCategoryId([texts.store, texts.items].filter(Boolean).join('\n'), categories),
-    // 支払いの写真（または合計の写真）から、カードの下4桁や現金などで口座を選ぶ
-    accountId: matchPaymentAccount(result.payment, accounts) ?? base.accountId,
+    // 支払いの写真（または合計の写真）から、カードの下4桁や iD・現金などで支払い方法を選ぶ
+    paymentMethodId: method ? method.id : base.paymentMethodId,
+    accountId: method ? method.accountId : base.accountId,
   };
   // カード番号は読めたが、どの口座にも登録されていないとき
 
@@ -167,7 +169,7 @@ export default function ReceiptScreen() {
             title={step.title}
             hint={step.hint}
             state={state}
-            summary={state.status === 'done' ? summaryOf(step.key, state.text, accounts) : null}
+            summary={state.status === 'done' ? summaryOf(step.key, state.text, paymentMethods) : null}
             disabled={reading}
             onFile={(file) => read(step.key, file)}
           />

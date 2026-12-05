@@ -12,10 +12,10 @@ import { emptyTransaction, TransactionForm } from '@/ui/TransactionForm';
  */
 export default function QuickAddScreen() {
   const params = useLocalSearchParams<{ kind?: string; categoryId?: string; voice?: string }>();
-  const { settings, categories } = useData();
+  const { entryDefaults, categories } = useData();
   const kind: TransactionKind = params.kind === 'income' ? 'income' : 'expense';
   const category = categories.find((c) => c.id === params.categoryId);
-  const initial = { ...emptyTransaction(kind, settings.defaultAccountId), categoryId: params.categoryId ?? null };
+  const initial = { ...emptyTransaction(kind, entryDefaults), categoryId: params.categoryId ?? null };
   const voice = params.voice === '1';
 
   function done() {

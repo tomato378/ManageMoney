@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 
 import { activeAccounts, sortCategories } from '@/lib/calc';
 import { currentMonth, monthOf } from '@/lib/date';
-import type { Account, AppSettings, Budget, Category, Goal, Transaction } from '@/types';
+import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Transaction } from '@/types';
 import { getSnapshot, subscribe } from './store';
 
 interface DataState {
@@ -10,6 +10,12 @@ interface DataState {
   allAccounts: Account[];
   /** 表示用（アーカイブ除外・並び順どおり） */
   accounts: Account[];
+  /** 支払い方法（アーカイブ除外・並び順どおり） */
+  paymentMethods: PaymentMethod[];
+  /** アーカイブ済みも含むすべての支払い方法（過去の取引の表示用） */
+  allPaymentMethods: PaymentMethod[];
+  /** 新しく支出を入力するときの最初の支払い方法と、その引き落とし先の口座 */
+  entryDefaults: EntryDefaults;
   categories: Category[];
   transactions: Transaction[];
   budgets: Budget[];
@@ -18,6 +24,11 @@ interface DataState {
   /** 今月の取引（ホーム・予算用） */
   thisMonth: string;
   thisMonthTransactions: Transaction[];
+}
+
+export interface EntryDefaults {
+  paymentMethodId: string | null;
+  accountId: string | null;
 }
 
 const DataContext = createContext<DataState | null>(null);
@@ -43,10 +54,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const data = useSyncExternalStore(subscribe, getSnapshot);
   const thisMonth = useCurrentMonth();
 
-  const value = useMemo<DataState>(
-    () => ({
+  const value = useMemo<DataState>(() => {
+    const paymentMethods = data.paymentMethods.filter((m) => !m.archived).sort((a, b) => a.sortOrder - b.sortOrder);
+    const defaultMethod = paymentMethods.find((m) => m.id === data.settings.defaultPaymentMethodId) ?? null;
+    return {
       allAccounts: data.accounts,
       accounts: activeAccounts(data.accounts),
+      paymentMethods,
+      allPaymentMethods: data.paymentMethods,
+      entryDefaults: { paymentMethodId: defaultMethod?.id ?? null, accountId: defaultMethod?.accountId ?? null },
       categories: sortCategories(data.categories),
       transactions: data.transactions,
       budgets: data.budgets,
@@ -54,9 +70,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       settings: data.settings,
       thisMonth,
       thisMonthTransactions: transactionsOfMonth(data.transactions, thisMonth),
-    }),
-    [data, thisMonth],
-  );
+    };
+  }, [data, thisMonth]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

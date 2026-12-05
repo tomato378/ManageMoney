@@ -1,4 +1,4 @@
-import type { Account, AppSettings, Category, Goal, Transaction, TransactionInput } from '@/types';
+import type { Account, AppSettings, Category, Goal, PaymentMethod, Transaction, TransactionInput } from '@/types';
 import * as state from './state';
 import { update } from './store';
 
@@ -12,6 +12,14 @@ export function saveAccount(account: WithOptionalId<Account>) {
 
 export function archiveAccount(id: string) {
   update((d) => state.archiveAccount(d, id));
+}
+
+export function savePaymentMethod(method: WithOptionalId<PaymentMethod>) {
+  update((d) => state.savePaymentMethod(d, method));
+}
+
+export function archivePaymentMethod(id: string) {
+  update((d) => state.archivePaymentMethod(d, id));
 }
 
 export function saveCategory(category: WithOptionalId<Category>) {

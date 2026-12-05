@@ -19,6 +19,7 @@ export default function RootLayout() {
         <Stack.Screen name="transaction/[id]" options={{ title: '取引' }} />
         <Stack.Screen name="quick-add" options={{ title: 'クイック入力' }} />
         <Stack.Screen name="account/[id]" options={{ title: '口座' }} />
+        <Stack.Screen name="payment-method/[id]" options={{ title: '支払い方法' }} />
         <Stack.Screen name="category/[id]" options={{ title: 'カテゴリ' }} />
         <Stack.Screen name="budget/[id]" options={{ title: '予算' }} />
         <Stack.Screen name="goal/[id]" options={{ title: '目標' }} />

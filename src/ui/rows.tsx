@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { useData } from '@/data/DataProvider';
 import type { BudgetStatus, GoalProgress } from '@/lib/calc';
 import { formatDate } from '@/lib/date';
 import { formatYen } from '@/lib/money';
@@ -19,7 +20,10 @@ export function TransactionRow({
   accounts: Account[];
   showDate?: boolean;
 }) {
+  const { allPaymentMethods } = useData();
   const category = categories.find((c) => c.id === tx.categoryId);
+  // 支払い方法で払った支出は、口座ではなく支払い方法の名前（QUICPay など）を出す
+  const methodName = allPaymentMethods.find((m) => m.id === tx.paymentMethodId)?.name;
   const accountName = (id: string | null) => accounts.find((a) => a.id === id)?.name;
   const title =
     tx.kind === 'transfer'
@@ -28,7 +32,7 @@ export function TransactionRow({
   const subtitle = [
     showDate ? formatDate(tx.date) : null,
     tx.memo || null,
-    tx.kind !== 'transfer' ? accountName(tx.accountId) : null,
+    tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
   ]
     .filter(Boolean)
     .join('・');

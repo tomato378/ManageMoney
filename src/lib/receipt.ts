@@ -1,4 +1,4 @@
-import type { Account, Category } from '@/types';
+import type { Category, PaymentMethod } from '@/types';
 import { addDays, toDateString } from './date';
 
 /**
@@ -249,10 +249,11 @@ export function parseReceiptParts(photos: ReceiptPhotos, today: string): Receipt
   };
 }
 
-export type PaymentMethod = 'cash' | 'credit' | 'debit' | 'emoney' | 'qr';
+/** レシート・話した内容から分かる支払いの種類（登録した「支払い方法」とは別） */
+export type PaymentKind = 'cash' | 'credit' | 'debit' | 'emoney' | 'qr';
 
 export interface PaymentInfo {
-  method: PaymentMethod | null;
+  method: PaymentKind | null;
   /** カード番号の下4桁（「****-****-****-1234」などから） */
   cardLast4: string | null;
   /** VISA・PayPay・Suica など、レシートに書かれていた支払いの名前 */
@@ -260,7 +261,7 @@ export interface PaymentInfo {
 }
 
 /** 支払い方法ごとのキーワード。上から順に調べる（「デビット」は「カード」より先に見る） */
-const PAYMENT_RULES: { method: PaymentMethod; keywords: string[] }[] = [
+const PAYMENT_RULES: { method: PaymentKind; keywords: string[] }[] = [
   { method: 'debit', keywords: ['デビット', 'DEBIT'] },
   {
     method: 'qr',
@@ -359,7 +360,7 @@ export function findPayment(lines: string[]): PaymentInfo {
   return { method: cardLast4 ? 'credit' : null, cardLast4, brand: null };
 }
 
-export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+export const PAYMENT_METHOD_LABELS: Record<PaymentKind, string> = {
   cash: '現金',
   credit: 'クレジット',
   debit: 'デビット',
@@ -376,30 +377,58 @@ export function describePayment(payment: PaymentInfo): string | null {
   return `${method}${brand}${card}`;
 }
 
+/** レシート上の支払いの種類 → 登録した支払い方法の種類 */
+const KIND_FOR_PAYMENT: Record<PaymentKind, PaymentMethod['kind']> = {
+  cash: 'cash',
+  credit: 'credit',
+  debit: 'debit',
+  emoney: 'touch',
+  qr: 'qr',
+};
+
+function compactLower(text: string): string {
+  return text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+}
+
 /**
- * 支払いの情報から、どの口座で払ったかを選ぶ。
- * 1. カードの下4桁が登録されている口座
- * 2. ブランド名（PayPay・Suica など）が口座名に入っている口座
- * 3. 現金なら現金の口座、クレジットでクレジット口座が1つだけならそれ
+ * 支払いの情報から、登録した支払い方法のどれで払ったかを選ぶ。
+ * 1. カードの下4桁が一致する支払い方法
+ * 2. ブランド（iD・QUICPay・PayPay・Olive など）が一致する、または名前に入っている支払い方法
+ *    （同じブランドが複数あれば、種類（クレジット・デビットなど）も合うもの）
+ * 3. 現金なら現金の支払い方法、クレジットでクレジットの支払い方法が 1 つだけならそれ
+ * 下4桁が分かっていて一致しないときは、別のカードを勝手に選ばない。
  */
-export function matchPaymentAccount(payment: PaymentInfo, accounts: Account[]): string | null {
-  const active = accounts.filter((a) => !a.archived);
+export function matchPaymentMethod(payment: PaymentInfo, methods: PaymentMethod[]): PaymentMethod | null {
+  const active = methods.filter((m) => !m.archived);
   if (payment.cardLast4) {
-    const byCard = active.find((a) => a.cardLast4 === payment.cardLast4);
-    if (byCard) return byCard.id;
+    const byCard = active.find((m) => m.cardLast4 === payment.cardLast4);
+    if (byCard) return byCard;
   }
+  const wantedKind = payment.method ? KIND_FOR_PAYMENT[payment.method] : null;
   if (payment.brand && payment.method !== 'cash') {
-    const brand = payment.brand.toLowerCase();
-    const byName = active.find((a) => a.name.replace(/\s+/g, '').toLowerCase().includes(brand));
-    if (byName) return byName.id;
+    const brand = compactLower(payment.brand);
+    const byBrand = active.filter(
+      (m) => (m.brand && compactLower(m.brand) === brand) || compactLower(m.name).includes(brand),
+    );
+    if (byBrand.length > 0) return byBrand.find((m) => m.kind === wantedKind) ?? byBrand[0];
   }
-  if (payment.method === 'cash') return active.find((a) => a.type === 'cash')?.id ?? null;
-  // 下4桁が登録済みの別カードと一致しなかったときは、勝手に別のカードを選ばない
+  if (payment.method === 'cash') return active.find((m) => m.kind === 'cash') ?? null;
   if (payment.method === 'credit' && !payment.cardLast4) {
-    const credits = active.filter((a) => a.type === 'credit');
-    if (credits.length === 1) return credits[0].id;
+    const credits = active.filter((m) => m.kind === 'credit');
+    if (credits.length === 1) return credits[0];
   }
   return null;
+}
+
+/** 文の中に名前が出てくる支払い方法（長い名前を優先。空白の有無は問わない） */
+export function findPaymentMethodByName(text: string, methods: PaymentMethod[]): PaymentMethod | null {
+  const t = compactLower(text);
+  return (
+    [...methods]
+      .filter((m) => !m.archived && compactLower(m.name).length >= 2)
+      .sort((a, b) => b.name.length - a.name.length)
+      .find((m) => t.includes(compactLower(m.name))) ?? null
+  );
 }
 
 /** キーワード → 既定のカテゴリ ID。上から順に調べる（調剤薬局は「医療」、ほかの薬局は「日用品」など） */
