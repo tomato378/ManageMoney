@@ -5,11 +5,13 @@ import { useData } from '@/data/DataProvider';
 import { deleteTransaction, saveTransaction } from '@/data/repo';
 import { addDays, formatDate, today } from '@/lib/date';
 import { parseAmount } from '@/lib/money';
+import { parseVoiceInput } from '@/lib/voice';
 import type { Transaction, TransactionInput, TransactionKind } from '@/types';
 import { Button, Card, Chip, ChipRow, Field, Input, Segmented } from './components';
 import { DateInput } from './DateInput';
 import { confirmAsync, notify } from './dialog';
 import { colors, spacing } from './theme';
+import { VoiceInput } from './VoiceInput';
 
 const KIND_OPTIONS: { value: TransactionKind; label: string; color: string }[] = [
   { value: 'expense', label: '支出', color: colors.expense },
@@ -34,6 +36,8 @@ export function TransactionForm({
   initial,
   onDone,
   autoFocusAmount = !before,
+  voice = !before,
+  autoStartVoice = false,
 }: {
   /** 編集する取引（新規なら null） */
   before: Transaction | null;
@@ -41,6 +45,10 @@ export function TransactionForm({
   onDone: () => void;
   /** 金額欄に最初からカーソルを置くか（既定：新規のとき） */
   autoFocusAmount?: boolean;
+  /** 「🎤 話して入力」を出すか（既定：新規のとき） */
+  voice?: boolean;
+  /** 画面を開いたらすぐ聞き始めるか */
+  autoStartVoice?: boolean;
 }) {
   const { accounts, categories } = useData();
   const [kind, setKind] = useState(initial.kind);
@@ -54,6 +62,17 @@ export function TransactionForm({
   const kindCategories = kind === 'transfer' ? [] : categories.filter((c) => c.kind === kind);
   const selectedCategoryId = kindCategories.some((c) => c.id === categoryId) ? categoryId : null;
   const kindColor = KIND_OPTIONS.find((o) => o.value === kind)!.color;
+
+  /** 話した内容を取り出し、分かった項目だけ入力欄に入れる */
+  function applyVoice(text: string) {
+    const result = parseVoiceInput(text, { categories, accounts, today: today() });
+    if (result.kind) setKind(result.kind);
+    if (result.amount) setAmountText(String(result.amount));
+    if (result.date) setDate(result.date);
+    if (result.categoryId) setCategoryId(result.categoryId);
+    if (result.accountId) setAccountId(result.accountId);
+    if (result.memo) setMemo(result.memo);
+  }
 
   function save() {
     const amount = parseAmount(amountText);
@@ -86,6 +105,15 @@ export function TransactionForm({
 
   return (
     <View style={styles.container}>
+      {voice ? (
+        <Card>
+          <VoiceInput onResult={applyVoice} autoStart={autoStartVoice} />
+          <Text style={styles.voiceNote}>
+            音声はブラウザの音声認識（Google・Apple
+            のサービス）で文字にされます。読み取った内容は保存前に確認してください。
+          </Text>
+        </Card>
+      ) : null}
       <Segmented options={KIND_OPTIONS} value={kind} onChange={setKind} />
 
       <Card>
@@ -163,6 +191,7 @@ export function TransactionForm({
 
 const styles = StyleSheet.create({
   container: { gap: spacing.lg },
+  voiceNote: { fontSize: 11, color: colors.subText, lineHeight: 16 },
   amountRow: { flexDirection: 'row', alignItems: 'center' },
   yen: { fontSize: 32, fontWeight: '700', marginRight: spacing.sm },
   // Web の input は既定で幅を持つので minWidth: 0 で行からはみ出さないようにする

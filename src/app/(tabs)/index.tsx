@@ -33,7 +33,15 @@ export default function HomeScreen() {
           <View style={styles.quickRow}>
             <QuickButton label="－ 支出" color={colors.expense} filled onPress={() => quickAdd({ kind: 'expense' })} />
             <QuickButton label="＋ 収入" color={colors.income} filled onPress={() => quickAdd({ kind: 'income' })} />
+          </View>
+          <View style={styles.quickRow}>
             <QuickButton label="📷 レシート" color={colors.primary} filled onPress={() => router.push('/receipt')} />
+            <QuickButton
+              label="🎤 音声入力"
+              color={colors.primary}
+              filled
+              onPress={() => router.push({ pathname: '/quick-add', params: { kind: 'expense', voice: '1' } })}
+            />
           </View>
           {quickCategories.length > 0 ? (
             <View style={styles.quickRow}>
