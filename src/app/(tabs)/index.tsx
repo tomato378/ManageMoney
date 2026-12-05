@@ -1,5 +1,4 @@
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
@@ -9,7 +8,6 @@ import { formatMonth, today } from '@/lib/date';
 import { formatYen } from '@/lib/money';
 import { Amount, Card, Empty, Fab, Screen, SectionTitle, TextLink } from '@/ui/components';
 import type { Category } from '@/types';
-import { useReceiptCapture } from '@/ui/receiptPhotos';
 import { BudgetRow, GoalRow, TransactionRow } from '@/ui/rows';
 import { colors, spacing } from '@/ui/theme';
 
@@ -23,16 +21,6 @@ export default function HomeScreen() {
     .map((id) => categories.find((c) => c.id === id && c.kind === 'expense'))
     .filter((c): c is Category => !!c);
   const pending = useReceiptInbox();
-  // 「📷 撮っておく」で保存したら、少しのあいだ知らせる
-  const [savedMessage, setSavedMessage] = useState<string | null>(null);
-  const { inputs: captureInputs, openCamera } = useReceiptCapture((count) =>
-    setSavedMessage(`未登録のレシートに ${count} 枚保存しました`),
-  );
-  useEffect(() => {
-    if (!savedMessage) return;
-    const timer = setTimeout(() => setSavedMessage(null), 4000);
-    return () => clearTimeout(timer);
-  }, [savedMessage]);
 
   return (
     <View style={styles.flex}>
@@ -49,7 +37,7 @@ export default function HomeScreen() {
             <QuickButton label="＋ 収入" color={colors.income} filled onPress={() => quickAdd({ kind: 'income' })} />
           </View>
           <View style={styles.quickRow}>
-            <QuickButton label="📷 撮っておく" color={colors.primary} filled onPress={openCamera} />
+            <QuickButton label="📷 撮っておく" color={colors.primary} filled onPress={() => router.push('/capture')} />
             <QuickButton
               label={`🧾 未登録 ${pending?.length ?? 0}`}
               color={colors.primary}
@@ -63,8 +51,6 @@ export default function HomeScreen() {
               onPress={() => router.push({ pathname: '/quick-add', params: { kind: 'expense', voice: '1' } })}
             />
           </View>
-          {captureInputs}
-          {savedMessage ? <Text style={styles.saved}>{savedMessage}</Text> : null}
           {quickCategories.length > 0 ? (
             <View style={styles.quickRow}>
               {quickCategories.map((c) => (
@@ -173,7 +159,6 @@ const styles = StyleSheet.create({
   heroLabel: { color: '#DBEAFE', fontSize: 14 },
   heroCaption: { color: '#DBEAFE', fontSize: 12 },
   quickRow: { flexDirection: 'row', gap: spacing.sm },
-  saved: { fontSize: 13, color: colors.income, fontWeight: '600', textAlign: 'center' },
   quickButton: { flex: 1, paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   quickLabel: { fontSize: 14, fontWeight: '700' },
   summaryRow: { flexDirection: 'row' },

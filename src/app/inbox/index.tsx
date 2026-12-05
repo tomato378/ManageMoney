@@ -9,7 +9,7 @@ import { colors, spacing } from '@/ui/theme';
 /** 未登録のレシート（撮っておいた写真）の一覧。1 枚選ぶと、写真を見ながら話して入力できる */
 export default function InboxScreen() {
   const receipts = useReceiptInbox();
-  const { inputs, openCamera, openGallery } = useReceiptCapture();
+  const { inputs, openGallery } = useReceiptCapture();
 
   if (receipts === null) return <Loading />;
 
@@ -22,7 +22,7 @@ export default function InboxScreen() {
         </Text>
         <View style={styles.buttons}>
           <View style={styles.flex}>
-            <Button title="📷 カメラで撮る" onPress={openCamera} />
+            <Button title="📷 続けて撮る" onPress={() => router.push('/capture')} />
           </View>
           <View style={styles.flex}>
             <Button title="画像を選ぶ" variant="secondary" onPress={openGallery} />
