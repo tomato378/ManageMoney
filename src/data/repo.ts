@@ -57,3 +57,11 @@ export function deleteGoal(id: string) {
 export function updateSettings(patch: Partial<AppSettings>) {
   update((d) => state.updateSettings(d, patch));
 }
+
+export function confirmBalance(accountId: string, balance: number, today: string) {
+  update((d) => state.confirmBalance(d, accountId, balance, today));
+}
+
+export function dismissTask(taskId: string) {
+  update((d) => state.dismissTask(d, taskId));
+}

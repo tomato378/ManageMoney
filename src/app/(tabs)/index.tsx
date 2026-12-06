@@ -11,6 +11,7 @@ import { formatYen } from '@/lib/money';
 import { Amount, Card, Empty, Fab, Screen, SectionTitle, TextLink } from '@/ui/components';
 import type { Category } from '@/types';
 import { BudgetRow, GoalRow, TransactionRow } from '@/ui/rows';
+import { TaskList } from '@/ui/TaskList';
 import { colors, spacing } from '@/ui/theme';
 
 export default function HomeScreen() {
@@ -49,6 +50,7 @@ export default function HomeScreen() {
             </View>
           </Card>
         ))}
+        <TaskList />
         <Card style={styles.hero}>
           <Text style={styles.heroLabel}>総資産</Text>
           <Amount value={totalAssets(accounts)} size={32} color="#FFFFFF" />

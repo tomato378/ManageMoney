@@ -41,6 +41,7 @@ export const DEFAULT_PAYMENT_METHOD: PaymentMethod = {
 export const DEFAULT_SETTINGS: AppSettings = {
   quickCategoryIds: ['food', 'daily', 'transport', 'hobby'],
   defaultPaymentMethodId: DEFAULT_PAYMENT_METHOD.id,
+  dismissedTaskIds: [],
 };
 
 export const PAYMENT_METHOD_KINDS: { kind: PaymentMethodKind; label: string; icon: string }[] = [

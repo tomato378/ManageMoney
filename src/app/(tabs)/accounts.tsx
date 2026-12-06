@@ -5,6 +5,7 @@ import { useData } from '@/data/DataProvider';
 import { totalAssets, totalsByAccountType } from '@/lib/calc';
 import { nextPayment } from '@/lib/cardBilling';
 import { today } from '@/lib/date';
+import { balanceCheckReason } from '@/lib/tasks';
 import { formatYen } from '@/lib/money';
 import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
@@ -44,7 +45,11 @@ export default function AccountsScreen() {
                   onPress={() => router.push({ pathname: '/account/[id]', params: { id: a.id } })}
                   left={<IconBadge icon={t.icon} color={colors.primary} />}
                   title={a.name}
-                  subtitle={billingLine(a.id)}
+                  subtitle={
+                    [billingLine(a.id), balanceCheckReason(a, accounts, today()) ? '残高の確認待ち' : null]
+                      .filter(Boolean)
+                      .join('・') || undefined
+                  }
                   right={<Amount value={a.balance} color={a.balance < 0 ? colors.expense : colors.text} />}
                 />
               ))}

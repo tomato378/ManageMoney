@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { activeAccounts, sortCategories } from '@/lib/calc';
-import { currentMonth, monthOf } from '@/lib/date';
+import { monthOf, today as todayString } from '@/lib/date';
 import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Transaction } from '@/types';
 import { runCardPayments } from './cardPayments';
 import { getSnapshot, subscribe } from './store';
@@ -22,6 +22,8 @@ interface DataState {
   budgets: Budget[];
   goals: Goal[];
   settings: AppSettings;
+  /** 今日（YYYY-MM-DD。開いたまま日付が変わったら更新） */
+  today: string;
   /** 今月の取引（ホーム・予算用） */
   thisMonth: string;
   thisMonthTransactions: Transaction[];
@@ -41,14 +43,14 @@ function transactionsOfMonth(transactions: Transaction[], month: string): Transa
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 }
 
-/** 日付が変わったら今月を更新する（開いたまま月をまたいだとき用） */
-function useCurrentMonth(): string {
-  const [month, setMonth] = useState(currentMonth);
+/** 日付が変わったら今日を更新する（開いたまま日付・月をまたいだとき用） */
+function useToday(): string {
+  const [day, setDay] = useState(todayString);
   useEffect(() => {
-    const timer = setInterval(() => setMonth(currentMonth()), 60_000);
+    const timer = setInterval(() => setDay(todayString()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  return month;
+  return day;
 }
 
 /** カードの引き落とし日を過ぎていたら振替を記録する（開いたとき・開いたまま日付が変わったとき） */
@@ -62,7 +64,8 @@ function useCardPaymentSettlement() {
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const data = useSyncExternalStore(subscribe, getSnapshot);
-  const thisMonth = useCurrentMonth();
+  const today = useToday();
+  const thisMonth = monthOf(today);
   useCardPaymentSettlement();
 
   const value = useMemo<DataState>(() => {
@@ -79,10 +82,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       budgets: data.budgets,
       goals: data.goals,
       settings: data.settings,
+      today,
       thisMonth,
       thisMonthTransactions: transactionsOfMonth(data.transactions, thisMonth),
     };
-  }, [data, thisMonth]);
+  }, [data, today, thisMonth]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

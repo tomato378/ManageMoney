@@ -47,7 +47,11 @@ export function seedData(): AppData {
     transactions: [],
     budgets: [],
     goals: [],
-    settings: { ...DEFAULT_SETTINGS, quickCategoryIds: [...DEFAULT_SETTINGS.quickCategoryIds] },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      quickCategoryIds: [...DEFAULT_SETTINGS.quickCategoryIds],
+      dismissedTaskIds: [],
+    },
   };
 }
 
@@ -56,6 +60,14 @@ function upsert<T extends { id: string }>(items: T[], item: T): T[] {
 }
 
 // ---- 口座 ----
+
+/** 実際の残高を確認して入力した（取引は作らず、残高だけ直す） */
+export function confirmBalance(data: AppData, accountId: string, balance: number, today: string): AppData {
+  return {
+    ...data,
+    accounts: data.accounts.map((a) => (a.id === accountId ? { ...a, balance, balanceCheckedAt: today } : a)),
+  };
+}
 
 export function saveAccount(data: AppData, account: WithOptionalId<Account>): AppData {
   return { ...data, accounts: upsert(data.accounts, { ...account, id: account.id ?? newId() }) };
@@ -196,6 +208,12 @@ export function deleteGoal(data: AppData, id: string): AppData {
 
 export function updateSettings(data: AppData, patch: Partial<AppSettings>): AppData {
   return { ...data, settings: { ...data.settings, ...patch } };
+}
+
+/** ホームの「やること」の登録の警告を「不要」にする */
+export function dismissTask(data: AppData, taskId: string): AppData {
+  if (data.settings.dismissedTaskIds.includes(taskId)) return data;
+  return updateSettings(data, { dismissedTaskIds: [...data.settings.dismissedTaskIds, taskId] });
 }
 
 // ---- カードの引き落とし（自動振替） ----

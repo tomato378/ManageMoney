@@ -1,0 +1,138 @@
+import type { AppData } from '@/data/state';
+import type { Account, AccountType } from '@/types';
+import { dayOf, lastPaymentDateOnOrBefore } from './cardBilling';
+import { addDays, addMonths, monthOf } from './date';
+
+/**
+ * ホームの「やること」（純粋関数）。
+ * - 登録の警告：銀行・カード・支払い方法が無い、引き落とし口座や引き落とし日が設定されていない
+ * - 残高の確認：前回の確認から 1 か月たった、またはカードの引き落としが終わった口座
+ */
+export interface Task {
+  id: string;
+  kind: 'setup' | 'balance';
+  title: string;
+  detail: string;
+  /** 残高の確認の対象 */
+  accountId?: string;
+  /** 登録の警告で開く画面 */
+  href?: string;
+  /** 「不要」で消せる（カードを持っていない人など） */
+  dismissible?: boolean;
+}
+
+/** 残高の確認をお願いする口座の種類（証券・暗号資産など値動きのあるものは対象外） */
+export const BALANCE_CHECK_TYPES: AccountType[] = ['bank', 'cash', 'credit'];
+
+function short(date: string): string {
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+}
+
+/** 前回の確認日の 1 か月後（同じ日。無ければ月末） */
+export function nextMonthlyCheck(checkedAt: string): string {
+  return dayOf(addMonths(monthOf(checkedAt), 1), Number(checkedAt.slice(8, 10)));
+}
+
+/** 残高の確認が必要なら、その理由（不要なら null） */
+export function balanceCheckReason(account: Account, accounts: Account[], today: string): string | null {
+  if (account.archived || !BALANCE_CHECK_TYPES.includes(account.type)) return null;
+  const checkedAt = account.balanceCheckedAt;
+  if (!checkedAt) return 'まだ残高を確認していません';
+
+  // カードの引き落としが終わった（支払日の翌日から）：引き落とし口座とカード自身
+  const yesterday = addDays(today, -1);
+  for (const card of accounts) {
+    if (card.archived || !card.billing) continue;
+    if (card.id !== account.id && card.billing.fromAccountId !== account.id) continue;
+    const paid = lastPaymentDateOnOrBefore(card.billing, yesterday);
+    if (paid > checkedAt) return `${card.name}の引き落とし（${short(paid)}）が終わりました`;
+  }
+
+  if (today >= nextMonthlyCheck(checkedAt)) return `前回の確認（${short(checkedAt)}）から 1 か月たちました`;
+  return null;
+}
+
+export function buildTasks(data: Pick<AppData, 'accounts' | 'paymentMethods' | 'settings'>, today: string): Task[] {
+  const accounts = data.accounts.filter((a) => !a.archived);
+  const methods = data.paymentMethods.filter((m) => !m.archived);
+  const dismissed = new Set(data.settings.dismissedTaskIds ?? []);
+  const tasks: Task[] = [];
+
+  for (const account of accounts) {
+    const reason = balanceCheckReason(account, data.accounts, today);
+    if (!reason) continue;
+    tasks.push({
+      id: `balance:${account.id}`,
+      kind: 'balance',
+      title:
+        account.type === 'credit'
+          ? `${account.name}の未払い額（ご利用残高）を確認してください`
+          : `${account.name}の残高を確認してください`,
+      detail: reason,
+      accountId: account.id,
+    });
+  }
+
+  const setup: Task[] = [];
+  if (!accounts.some((a) => a.type === 'bank')) {
+    setup.push({
+      id: 'setup:no-bank',
+      kind: 'setup',
+      title: '銀行口座が登録されていません',
+      detail: 'カードの引き落としや振込・給料の入金を記録するのに使います',
+      href: '/account/new?type=bank',
+      dismissible: true,
+    });
+  }
+  if (!accounts.some((a) => a.type === 'credit')) {
+    setup.push({
+      id: 'setup:no-credit',
+      kind: 'setup',
+      title: 'クレジットカードが登録されていません',
+      detail: 'カードの未払い額と、引き落とし日の自動振替を管理できます',
+      href: '/account/new?type=credit',
+      dismissible: true,
+    });
+  }
+  if (!methods.some((m) => m.kind !== 'cash')) {
+    setup.push({
+      id: 'setup:no-method',
+      kind: 'setup',
+      title: 'カード・QUICPay・iD などの支払い方法が登録されていません',
+      detail: '支出の入力やレシートの登録で「何で払ったか」を選べるようになります',
+      href: '/payment-method/new',
+      dismissible: true,
+    });
+  }
+  for (const method of methods) {
+    if (accounts.some((a) => a.id === method.accountId)) continue;
+    setup.push({
+      id: `setup:method-account:${method.id}`,
+      kind: 'setup',
+      title: `${method.name}の引き落とし口座が設定されていません`,
+      detail: '支払った金額がどの口座の残高から減るかを決めます',
+      href: `/payment-method/${method.id}`,
+    });
+  }
+  for (const card of accounts.filter((a) => a.type === 'credit')) {
+    if (!card.billing) {
+      setup.push({
+        id: `setup:billing:${card.id}`,
+        kind: 'setup',
+        title: `${card.name}の引き落とし日が設定されていません`,
+        detail: '締め日・支払日・引き落とし口座を設定すると、引き落としを自動で記録します',
+        href: `/account/${card.id}`,
+        dismissible: true,
+      });
+    } else if (!accounts.some((a) => a.id === card.billing?.fromAccountId)) {
+      setup.push({
+        id: `setup:billing-from:${card.id}`,
+        kind: 'setup',
+        title: `${card.name}の引き落とし口座が見つかりません`,
+        detail: '引き落とし口座が削除されているため、自動振替を止めています',
+        href: `/account/${card.id}`,
+      });
+    }
+  }
+  return [...tasks, ...setup.filter((t) => !dismissed.has(t.id))];
+}

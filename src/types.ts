@@ -12,6 +12,8 @@ export interface Account {
   cardLast4?: string | null;
   /** クレジットカードの引き落とし（自動振替）の設定 */
   billing?: CardBilling | null;
+  /** 残高を最後に確認・入力した日（YYYY-MM-DD）。無ければまだ確認していない */
+  balanceCheckedAt?: string | null;
 }
 
 /**
@@ -113,6 +115,8 @@ export interface AppSettings {
   quickCategoryIds: string[];
   /** 支出の入力時に最初から選ばれている支払い方法 */
   defaultPaymentMethodId: string | null;
+  /** ホームの「やること」で「不要」にした登録の警告 */
+  dismissedTaskIds: string[];
 }
 
 export const TOTAL_BUDGET_ID = 'total';

@@ -26,14 +26,16 @@ function parseDay(text: string): number | null {
 }
 
 export default function AccountEditScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, type: initialType } = useLocalSearchParams<{ id: string; type?: AccountType }>();
   const { accounts, paymentMethods, transactions } = useData();
   const existing = accounts.find((a) => a.id === id) ?? null;
   const billing = existing?.billing ?? null;
   const fromCandidates = accounts.filter((a) => a.type !== 'credit' && a.id !== existing?.id);
 
   const [name, setName] = useState(existing?.name ?? '');
-  const [type, setType] = useState<AccountType>(existing?.type ?? 'bank');
+  const [type, setType] = useState<AccountType>(
+    existing?.type ?? (ACCOUNT_TYPES.some((t) => t.type === initialType) ? initialType! : 'bank'),
+  );
   const [balanceText, setBalanceText] = useState(existing ? String(existing.balance) : '');
   const [autoPay, setAutoPay] = useState(!!billing);
   const [closingText, setClosingText] = useState(String(billing?.closingDay ?? 31));
@@ -92,6 +94,8 @@ export default function AccountEditScreen() {
       sortOrder: existing?.sortOrder ?? accounts.length,
       archived: false,
       billing: nextBilling,
+      // 新しく作ったときと残高を書き換えたときは、今日確認したことにする
+      balanceCheckedAt: !existing || existing.balance !== balance ? today() : (existing.balanceCheckedAt ?? null),
     });
     router.back();
   }
@@ -145,6 +149,9 @@ export default function AccountEditScreen() {
           keyboardType="numbers-and-punctuation"
           placeholder="0"
         />
+        {existing?.balanceCheckedAt ? (
+          <Text style={styles.hint}>残高を最後に確認した日：{formatDate(existing.balanceCheckedAt)}</Text>
+        ) : null}
       </Field>
       {type === 'credit' ? (
         <Card style={styles.billing}>
