@@ -1,10 +1,19 @@
 import { balanceDeltaDiff } from '@/lib/calc';
+import {
+  formatPeriod,
+  lastPaymentDateOnOrBefore,
+  paymentDatesBetween,
+  statementAmount,
+  statementPeriod,
+  type StatementPeriod,
+} from '@/lib/cardBilling';
 import { DEFAULT_ACCOUNT, DEFAULT_CATEGORIES, DEFAULT_PAYMENT_METHOD, DEFAULT_SETTINGS } from '@/lib/defaults';
 import {
   TOTAL_BUDGET_ID,
   type Account,
   type AppSettings,
   type Budget,
+  type CardBilling,
   type Category,
   type Goal,
   type PaymentMethod,
@@ -187,4 +196,81 @@ export function deleteGoal(data: AppData, id: string): AppData {
 
 export function updateSettings(data: AppData, patch: Partial<AppSettings>): AppData {
   return { ...data, settings: { ...data.settings, ...patch } };
+}
+
+// ---- カードの引き落とし（自動振替） ----
+
+/**
+ * 自動振替を設定・変更したときの初期値。今日以前で最後の支払日までは処理済みにして、
+ * 過去の分をさかのぼって振替しない。
+ */
+export function withBillingStart(billing: Omit<CardBilling, 'settledThrough'>, today: string): CardBilling {
+  return { ...billing, settledThrough: lastPaymentDateOnOrBefore(billing, today) };
+}
+
+export interface CardPaymentNotice {
+  transactionId: string;
+  cardName: string;
+  fromName: string;
+  amount: number;
+  /** 支払日 YYYY-MM-DD */
+  date: string;
+  period: StatementPeriod;
+}
+
+/**
+ * 支払日を過ぎたカードの引き落としを、「引き落とし口座 → カード」の振替として記録する。
+ * 何回呼んでも同じ支払日の振替は 1 回だけ（settledThrough と、同じ支払日の自動振替の有無で判断）。
+ * 引き落とし口座が見つからないときは作らず、次に呼ばれたときにやり直す。
+ */
+export function settleCardPayments(
+  data: AppData,
+  today: string,
+  now = Date.now(),
+): { data: AppData; created: CardPaymentNotice[] } {
+  let next = data;
+  const created: CardPaymentNotice[] = [];
+  for (const card of data.accounts) {
+    const billing = card.billing;
+    if (!billing || card.archived) continue;
+    const dates = paymentDatesBetween(billing, billing.settledThrough, today);
+    if (dates.length === 0) continue;
+    const from = next.accounts.find((a) => a.id === billing.fromAccountId && !a.archived);
+    if (!from) continue;
+
+    for (const date of dates) {
+      const already = next.transactions.some(
+        (t) => t.auto?.type === 'cardPayment' && t.auto.cardAccountId === card.id && t.auto.paymentDate === date,
+      );
+      const period = statementPeriod(billing, date);
+      const amount = statementAmount(next.transactions, card.id, period);
+      if (already || amount <= 0) continue;
+      next = saveTransaction(
+        next,
+        null,
+        {
+          kind: 'transfer',
+          amount,
+          categoryId: null,
+          accountId: from.id,
+          toAccountId: card.id,
+          paymentMethodId: null,
+          date,
+          memo: `${card.name} 引き落とし（${formatPeriod(period)} 利用分）`,
+          auto: { type: 'cardPayment', cardAccountId: card.id, paymentDate: date },
+        },
+        now,
+      );
+      const tx = next.transactions[next.transactions.length - 1];
+      created.push({ transactionId: tx.id, cardName: card.name, fromName: from.name, amount, date, period });
+    }
+    const settledThrough = dates[dates.length - 1];
+    next = {
+      ...next,
+      accounts: next.accounts.map((a) =>
+        a.id === card.id && a.billing ? { ...a, billing: { ...a.billing, settledThrough } } : a,
+      ),
+    };
+  }
+  return { data: next, created };
 }

@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 import { activeAccounts, sortCategories } from '@/lib/calc';
 import { currentMonth, monthOf } from '@/lib/date';
 import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Transaction } from '@/types';
+import { runCardPayments } from './cardPayments';
 import { getSnapshot, subscribe } from './store';
 
 interface DataState {
@@ -50,9 +51,19 @@ function useCurrentMonth(): string {
   return month;
 }
 
+/** カードの引き落とし日を過ぎていたら振替を記録する（開いたとき・開いたまま日付が変わったとき） */
+function useCardPaymentSettlement() {
+  useEffect(() => {
+    runCardPayments();
+    const timer = setInterval(() => runCardPayments(), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+}
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const data = useSyncExternalStore(subscribe, getSnapshot);
   const thisMonth = useCurrentMonth();
+  useCardPaymentSettlement();
 
   const value = useMemo<DataState>(() => {
     const paymentMethods = data.paymentMethods.filter((m) => !m.archived).sort((a, b) => a.sortOrder - b.sortOrder);

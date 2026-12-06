@@ -10,6 +10,25 @@ export interface Account {
   archived: boolean;
   /** 旧データのみ：カード番号の下4桁（今は支払い方法に登録する。読み込み時に支払い方法へ移す） */
   cardLast4?: string | null;
+  /** クレジットカードの引き落とし（自動振替）の設定 */
+  billing?: CardBilling | null;
+}
+
+/**
+ * クレジットカードの締め日・支払日・引き落とし口座。
+ * 支払日を過ぎてアプリを開くと、締め日で区切った利用分を「引き落とし口座 → カード」へ自動で振替する。
+ */
+export interface CardBilling {
+  /** 締め日（1〜31。31 は月末） */
+  closingDay: number;
+  /** 支払日（1〜31。31 は月末） */
+  paymentDay: number;
+  /** 締め日の何か月後に払うか（1 = 翌月、2 = 翌々月） */
+  paymentMonthOffset: 1 | 2;
+  /** 引き落とし口座（銀行など） */
+  fromAccountId: string;
+  /** 処理済みの最後の支払日（YYYY-MM-DD）。これより後の支払日を自動で振替する */
+  settledThrough: string;
 }
 
 /** 支払い方法の種類 */
@@ -59,6 +78,8 @@ export interface Transaction {
   toAccountId: string | null;
   /** 支出で使った支払い方法（残高は accountId で動く。古いデータにはない） */
   paymentMethodId?: string | null;
+  /** 自動で作った取引の印（カードの引き落としの振替） */
+  auto?: { type: 'cardPayment'; cardAccountId: string; paymentDate: string } | null;
   /** YYYY-MM-DD */
   date: string;
   memo: string;

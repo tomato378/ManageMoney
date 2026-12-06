@@ -122,6 +122,8 @@ export function TransactionForm({
       paymentMethodId: kind === 'expense' ? paymentMethodId : null,
       date,
       memo: memo.trim(),
+      // 自動で作った振替（カードの引き落とし）は、直しても印を残す（同じ月の分を二重に作らないため）
+      ...(before?.auto ? { auto: before.auto } : {}),
     };
     saveTransaction(before, input);
     onDone();

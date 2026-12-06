@@ -1,9 +1,11 @@
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { dismissCardPaymentNotice, useCardPaymentNotices } from '@/data/cardPayments';
 import { useData } from '@/data/DataProvider';
 import { useReceiptInbox } from '@/data/receiptInbox';
 import { budgetStatuses, goalProgress, overallBudgetRemaining, summarizeTransactions, totalAssets } from '@/lib/calc';
+import { formatPeriod } from '@/lib/cardBilling';
 import { formatMonth, today } from '@/lib/date';
 import { formatYen } from '@/lib/money';
 import { Amount, Card, Empty, Fab, Screen, SectionTitle, TextLink } from '@/ui/components';
@@ -21,10 +23,32 @@ export default function HomeScreen() {
     .map((id) => categories.find((c) => c.id === id && c.kind === 'expense'))
     .filter((c): c is Category => !!c);
   const pending = useReceiptInbox();
+  const cardNotices = useCardPaymentNotices();
 
   return (
     <View style={styles.flex}>
       <Screen>
+        {cardNotices.map((n) => (
+          <Card key={n.transactionId} style={styles.notice}>
+            <Text style={styles.noticeTitle}>
+              {n.cardName}の引き落とし {formatYen(n.amount)} を記録しました
+            </Text>
+            <Text style={styles.noticeText}>
+              {Number(n.date.slice(5, 7))}/{Number(n.date.slice(8, 10))}・{n.fromName}から（{formatPeriod(n.period)}{' '}
+              利用分）。金額が違うときは「確認する」から直せます。
+            </Text>
+            <View style={styles.noticeActions}>
+              <TextLink
+                title="確認する"
+                onPress={() => {
+                  dismissCardPaymentNotice(n.transactionId);
+                  router.push({ pathname: '/transaction/[id]', params: { id: n.transactionId } });
+                }}
+              />
+              <TextLink title="閉じる" onPress={() => dismissCardPaymentNotice(n.transactionId)} />
+            </View>
+          </Card>
+        ))}
         <Card style={styles.hero}>
           <Text style={styles.heroLabel}>総資産</Text>
           <Amount value={totalAssets(accounts)} size={32} color="#FFFFFF" />
@@ -155,6 +179,10 @@ function SummaryItem({ label, value, color }: { label: string; value: number; co
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  notice: { backgroundColor: '#ECFDF5', borderColor: colors.income, borderWidth: 1, gap: spacing.xs },
+  noticeTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  noticeText: { fontSize: 13, color: colors.subText, lineHeight: 19 },
+  noticeActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.lg },
   hero: { backgroundColor: colors.primary, gap: spacing.xs },
   heroLabel: { color: '#DBEAFE', fontSize: 14 },
   heroCaption: { color: '#DBEAFE', fontSize: 12 },

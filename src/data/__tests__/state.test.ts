@@ -10,6 +10,8 @@ import {
   archivePaymentMethod,
   migratePaymentMethods,
   savePaymentMethod,
+  settleCardPayments,
+  withBillingStart,
   type AppData,
 } from '../state';
 
@@ -223,5 +225,90 @@ describe('migratePaymentMethods（支払い方法がなかった頃のデータ�
   it('2 回読み込んでも増えない', () => {
     const once = migratePaymentMethods(legacy());
     expect(migratePaymentMethods(once).paymentMethods).toEqual(once.paymentMethods);
+  });
+});
+
+describe('settleCardPayments（カードの自動引き落とし）', () => {
+  const setup = () => {
+    let data = seedData();
+    data = saveAccount(data, {
+      id: 'bank',
+      name: '銀行',
+      type: 'bank',
+      balance: 100000,
+      sortOrder: 1,
+      archived: false,
+    });
+    data = saveAccount(data, {
+      id: 'card',
+      name: '楽天カード',
+      type: 'credit',
+      balance: 0,
+      sortOrder: 2,
+      archived: false,
+      // 15日締め・翌月10日払い。12/10 までは処理済み
+      billing: withBillingStart(
+        { closingDay: 15, paymentDay: 10, paymentMonthOffset: 1, fromAccountId: 'bank' },
+        '2026-12-06',
+      ),
+    });
+    // 12/10 は 11/16〜12/15 の期間内、12/20 は次の期間
+    data = saveTransaction(data, null, { ...expense, accountId: 'card', amount: 3000, date: '2026-11-20' }, 1);
+    data = saveTransaction(data, null, { ...expense, accountId: 'card', amount: 2000, date: '2026-12-10' }, 2);
+    data = saveTransaction(data, null, { ...expense, accountId: 'card', amount: 999, date: '2026-12-20' }, 3);
+    return data;
+  };
+
+  it('設定したときは過去の分をさかのぼらない（今日以前で最後の支払日まで処理済み）', () => {
+    expect(setup().accounts.find((a) => a.id === 'card')?.billing?.settledThrough).toBe('2026-11-10');
+  });
+
+  it('支払日より前は何もしない', () => {
+    const data = setup();
+    // 12/10 は 10/16〜11/15 の分（カードの利用なし）なので作らない
+    expect(settleCardPayments(data, '2027-01-09').created).toEqual([]);
+  });
+
+  it('支払日を過ぎたら、締め日までの分を「銀行 → カード」に振替する', () => {
+    const { data, created } = settleCardPayments(setup(), '2027-01-10', 100);
+    expect(created).toEqual([
+      expect.objectContaining({ cardName: '楽天カード', fromName: '銀行', amount: 5000, date: '2027-01-10' }),
+    ]);
+    const tx = data.transactions.find((t) => t.id === created[0].transactionId)!;
+    expect(tx).toMatchObject({
+      kind: 'transfer',
+      amount: 5000,
+      accountId: 'bank',
+      toAccountId: 'card',
+      date: '2027-01-10',
+      memo: '楽天カード 引き落とし（11/16〜12/15 利用分）',
+      auto: { type: 'cardPayment', cardAccountId: 'card', paymentDate: '2027-01-10' },
+    });
+    expect(balance(data, 'bank')).toBe(95000);
+    // 12/16 以降の 999 円は次回の分として残る
+    expect(balance(data, 'card')).toBe(-999);
+    expect(data.accounts.find((a) => a.id === 'card')?.billing?.settledThrough).toBe('2027-01-10');
+  });
+
+  it('何回呼んでも 1 回分だけ', () => {
+    const once = settleCardPayments(setup(), '2027-01-10').data;
+    const twice = settleCardPayments(once, '2027-01-15');
+    expect(twice.created).toEqual([]);
+    expect(twice.data.transactions.filter((t) => t.auto)).toHaveLength(1);
+  });
+
+  it('しばらく開かなかったら、たまった支払日の分をまとめて作る', () => {
+    const { created } = settleCardPayments(setup(), '2027-02-11');
+    expect(created.map((c) => [c.date, c.amount])).toEqual([
+      ['2027-01-10', 5000],
+      ['2027-02-10', 999],
+    ]);
+  });
+
+  it('引き落とし口座が無いときは作らず、処理済みにもしない', () => {
+    const data = archiveAccount(setup(), 'bank');
+    const result = settleCardPayments(data, '2027-01-10');
+    expect(result.created).toEqual([]);
+    expect(result.data.accounts.find((a) => a.id === 'card')?.billing?.settledThrough).toBe('2026-11-10');
   });
 });

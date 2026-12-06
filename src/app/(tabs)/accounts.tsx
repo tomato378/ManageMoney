@@ -3,12 +3,24 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { totalAssets, totalsByAccountType } from '@/lib/calc';
+import { nextPayment } from '@/lib/cardBilling';
+import { today } from '@/lib/date';
+import { formatYen } from '@/lib/money';
 import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
-  const { accounts, paymentMethods } = useData();
+  const { accounts, paymentMethods, transactions } = useData();
+  /** 自動振替を設定したカードの「次回 1/10 ¥5,000（銀行から）」 */
+  const billingLine = (id: string) => {
+    const account = accounts.find((a) => a.id === id);
+    if (!account?.billing) return undefined;
+    const next = nextPayment(account.billing, today(), transactions, account.id);
+    const from = accounts.find((a) => a.id === account.billing?.fromAccountId);
+    const date = `${Number(next.date.slice(5, 7))}/${Number(next.date.slice(8, 10))}`;
+    return `次回 ${date} ${formatYen(next.amount)}（${from ? `${from.name}から` : '引き落とし口座なし'}）`;
+  };
   const totals = totalsByAccountType(accounts);
 
   return (
@@ -32,6 +44,7 @@ export default function AccountsScreen() {
                   onPress={() => router.push({ pathname: '/account/[id]', params: { id: a.id } })}
                   left={<IconBadge icon={t.icon} color={colors.primary} />}
                   title={a.name}
+                  subtitle={billingLine(a.id)}
                   right={<Amount value={a.balance} color={a.balance < 0 ? colors.expense : colors.text} />}
                 />
               ))}

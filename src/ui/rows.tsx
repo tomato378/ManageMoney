@@ -33,6 +33,7 @@ export function TransactionRow({
     showDate ? formatDate(tx.date) : null,
     tx.memo || null,
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
+    tx.auto ? '自動' : null,
   ]
     .filter(Boolean)
     .join('・');
