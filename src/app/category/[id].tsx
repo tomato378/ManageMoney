@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { deleteCategory, saveCategory, updateSettings } from '@/data/repo';
-import { CATEGORY_COLORS, CATEGORY_ICONS } from '@/lib/defaults';
+import { CATEGORY_COLORS, CATEGORY_ICONS, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import type { CategoryKind } from '@/types';
 import { Button, Field, IconBadge, Input, Screen, type IconName } from '@/ui/components';
 import { confirmAsync, notify } from '@/ui/dialog';
@@ -88,7 +88,9 @@ export default function CategoryEditScreen() {
         </View>
       </Field>
       <Button title="保存する" onPress={save} />
-      {existing ? <Button title="削除する" variant="danger" onPress={remove} /> : null}
+      {existing && existing.id !== UNKNOWN_CATEGORY_ID ? (
+        <Button title="削除する" variant="danger" onPress={remove} />
+      ) : null}
     </Screen>
   );
 }

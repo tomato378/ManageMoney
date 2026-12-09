@@ -4,18 +4,22 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { importTransactions } from '@/data/repo';
+import * as state from '@/data/state';
 import {
   columnLabels,
   decodeCsv,
   detectColumns,
-  findDuplicate,
   latestBalance,
+  matchStatement,
   parseCsv,
   readStatement,
   suggestTransaction,
+  unmatchedRecords,
   type ColumnMapping,
   type StatementRow,
 } from '@/lib/csvImport';
+import { formatDate } from '@/lib/date';
+import { UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Account, TransactionInput, TransactionKind } from '@/types';
 import { Button, Card, Chip, ChipRow, Empty, Field, Screen, Segmented, SectionTitle, TextLink } from '@/ui/components';
@@ -42,7 +46,8 @@ const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice
  */
 export default function ImportScreen() {
   const params = useLocalSearchParams<{ accountId?: string }>();
-  const { accounts, categories, transactions, today } = useData();
+  const data = useData();
+  const { accounts, categories, transactions } = data;
   const targets = accounts.filter((a) => a.type === 'bank' || a.type === 'credit' || a.type === 'other');
   const [accountId, setAccountId] = useState<string | null>(targets.find((a) => a.id === params.accountId)?.id ?? null);
   const account = targets.find((a) => a.id === accountId) ?? null;
@@ -53,6 +58,8 @@ export default function ImportScreen() {
   const [edits, setEdits] = useState<Record<number, Edit>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
   const [useCsvBalance, setUseCsvBalance] = useState(true);
+  const [recordDiff, setRecordDiff] = useState(false);
+  const [showUnmatched, setShowUnmatched] = useState(false);
 
   async function load(file: File) {
     try {
@@ -85,47 +92,74 @@ export default function ImportScreen() {
 
   const statement = mapping && account ? readStatement(rows, mapping, account.type) : [];
 
-  // 登録済みと重なる行を探し（1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
-  const used = new Set<string>();
+  // アプリの記録と突き合わせ（同じ金額・向き、日付は ±3 日まで。1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
+  const matched = account ? matchStatement(statement, account.id, transactions) : new Map();
   const candidates: Candidate[] = account
     ? statement.map((row) => {
-        const duplicate = findDuplicate(row, account.id, transactions, used);
-        if (duplicate) used.add(duplicate.id);
+        const duplicate = matched.has(row.line);
         const edit = edits[row.line];
         return {
           row,
           input: edit?.input ?? suggestTransaction(row, account, { accounts, categories }),
           include: edit?.include ?? !duplicate,
-          duplicate: !!duplicate,
+          duplicate,
         };
       })
     : [];
-
   const selected = candidates.filter((c) => c.include);
-  // CSV の残高：アプリのこの口座の取引より新しい（同じ日も可）ときだけ合わせられる
+  // 記録が足りていない分（アプリに無い行）と、明細に無いアプリの記録
+  const missingOut = candidates.filter((c) => !c.duplicate && c.row.direction === 'out');
+  const missingIn = candidates.filter((c) => !c.duplicate && c.row.direction === 'in');
+  const unknownCount = selected.filter(
+    (c) => c.input.kind === 'expense' && c.input.categoryId === UNKNOWN_CATEGORY_ID,
+  ).length;
+  const extra = account ? unmatchedRecords(statement, account.id, transactions, matched) : [];
+  const sum = (list: Candidate[]) => list.reduce((total, c) => total + c.row.amount, 0);
+
+  // CSV の残高：その日の時点の残高として合わせる（今の残高の基準日より新しいときだけ）
   const csvBalance = latestBalance(statement);
-  const lastAppDate = account
-    ? transactions
-        .filter((t) => t.accountId === account.id || t.toAccountId === account.id)
-        .reduce((max, t) => (t.date > max ? t.date : max), '')
-    : '';
-  const canUseBalance = !!csvBalance && csvBalance.date >= lastAppDate;
+  const canUseBalance =
+    !!account && !!csvBalance && (!account.balanceCheckedAt || csvBalance.date >= account.balanceCheckedAt);
+  // 取り込んだあとの記録で、CSV の日付の時点の残高はいくらになるか（CSV の残高との差 ＝ 記録が足りない分）
+  let balanceDiff = 0;
+  if (account && canUseBalance) {
+    const appData: state.AppData = {
+      accounts: data.allAccounts,
+      paymentMethods: data.allPaymentMethods,
+      categories,
+      transactions,
+      budgets: data.budgets,
+      goals: data.goals,
+      settings: data.settings,
+    };
+    const simulated = state.importTransactions(
+      appData,
+      account.id,
+      selected.map((c) => c.input),
+      { balance: null },
+    );
+    balanceDiff = csvBalance!.balance - state.expectedBalanceAt(simulated, account.id, csvBalance!.date, null);
+  }
+  const willSetBalance = canUseBalance && useCsvBalance;
 
   function edit(line: number, patch: Edit) {
     setEdits((prev) => ({ ...prev, [line]: { ...prev[line], ...patch } }));
   }
 
   function run() {
-    if (!account || selected.length === 0) return;
+    if (!account || (selected.length === 0 && !willSetBalance)) return;
     importTransactions(
       account.id,
       selected.map((c) => c.input),
-      { balance: canUseBalance && useCsvBalance ? csvBalance!.balance : null, today },
+      {
+        balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
+        recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
+      },
     );
     notify(
       `${selected.length} 件を取り込みました`,
-      canUseBalance && useCsvBalance
-        ? `${account.name}の残高を ${formatYen(csvBalance!.balance)} に合わせました。`
+      willSetBalance
+        ? `${account.name}の残高を ${short(csvBalance!.date)} 時点の ${formatYen(csvBalance!.balance)} に合わせました。`
         : `${account.name}の残高が実際と合っているか、ホームの「やること」で確認してください。`,
     );
     if (router.canGoBack()) router.back();
@@ -238,6 +272,50 @@ export default function ImportScreen() {
 
       {mapping && !account ? <Empty message="取り込む口座を選んでください" /> : null}
 
+      {mapping && account && candidates.length > 0 ? (
+        <Card>
+          <SectionTitle title="アプリの記録との突き合わせ" />
+          <Text style={styles.summary}>
+            {missingOut.length === 0
+              ? '明細の支出は、すべてアプリに記録されています'
+              : `アプリに記録の無い支出 ${missingOut.length} 件・${formatYen(sum(missingOut))}`}
+          </Text>
+          {missingIn.length > 0 ? (
+            <Text style={styles.summary}>
+              アプリに記録の無い入金 {missingIn.length} 件・{formatYen(sum(missingIn))}
+            </Text>
+          ) : null}
+          {missingOut.length > 0 ? (
+            <Text style={styles.hint}>
+              下の一覧で、何に使ったかを選んでください（「変更」）。店名からわかるものはカテゴリを選んであり、わからないものは「不明」になっています。わからなければ「不明」のままで大丈夫です。
+              {unknownCount > 0 ? `今「不明」は ${unknownCount} 件です。` : ''}
+            </Text>
+          ) : null}
+          {extra.length > 0 ? (
+            <View style={styles.extra}>
+              <View style={styles.rowMain}>
+                <Text style={[styles.summary, styles.flex]}>明細に無いアプリの記録 {extra.length} 件</Text>
+                <TextLink title={showUnmatched ? '閉じる' : '見る'} onPress={() => setShowUnmatched(!showUnmatched)} />
+              </View>
+              {showUnmatched ? (
+                <>
+                  <Text style={styles.hint}>
+                    明細の期間にあるのに、明細のどの行にも当たらなかった記録です。二重に記録していないか、口座や金額が違っていないか確かめてください（現金で払ったものなど、明細に出ないものもあります）。
+                  </Text>
+                  {extra.map((t) => (
+                    <Text key={t.id} style={styles.extraRow}>
+                      {formatDate(t.date)}　
+                      {t.memo || categories.find((c) => c.id === t.categoryId)?.name || '（メモなし）'}　
+                      {formatYen(t.amount)}
+                    </Text>
+                  ))}
+                </>
+              ) : null}
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
+
       {mapping && account ? (
         <Card>
           <SectionTitle title={`明細 ${candidates.length} 件（取り込む ${selected.length} 件）`} />
@@ -246,7 +324,8 @@ export default function ImportScreen() {
           ) : null}
           {candidates.some((c) => c.duplicate) ? (
             <Text style={styles.hint}>
-              「登録済み」は、同じ日・同じ金額の取引がこの口座にすでにある行です（手入力やカードの自動引き落とし）。最初から外しています。
+              「登録済み」は、同じ金額の取引（日付は 3
+              日までのずれ）がこの口座にすでにある行です（手入力のレシートやカードの自動引き落とし）。最初から外しています。
             </Text>
           ) : null}
           {candidates.map((c) => (
@@ -266,19 +345,47 @@ export default function ImportScreen() {
       {mapping && account && candidates.length > 0 ? (
         <Card>
           {canUseBalance ? (
-            <ChipRow>
-              <Chip
-                label={`残高を CSV の ${formatYen(csvBalance!.balance)}（${short(csvBalance!.date)} 時点）に合わせる`}
-                selected={useCsvBalance}
-                onPress={() => setUseCsvBalance(!useCsvBalance)}
-              />
-            </ChipRow>
+            <View style={styles.balance}>
+              <ChipRow>
+                <Chip
+                  label={`残高を CSV の ${formatYen(csvBalance!.balance)}（${short(csvBalance!.date)} 時点）に合わせる`}
+                  selected={useCsvBalance}
+                  onPress={() => setUseCsvBalance(!useCsvBalance)}
+                />
+              </ChipRow>
+              {useCsvBalance ? (
+                <Text style={styles.hint}>
+                  {short(csvBalance!.date)} をこの口座の残高の基準日にします（それより後のアプリの取引は足します）。
+                  {balanceDiff === 0
+                    ? '取り込んだあとの記録は CSV の残高と合っています。'
+                    : `取り込んだあとも、記録は CSV の残高より ${formatYen(Math.abs(balanceDiff))} ${balanceDiff < 0 ? '多い（記録していない支出がある）' : '少ない（記録していない入金がある）'}です。`}
+                </Text>
+              ) : null}
+              {useCsvBalance && balanceDiff !== 0 ? (
+                <ChipRow>
+                  <Chip
+                    label={`差額 ${formatYen(Math.abs(balanceDiff))} を「不明」の${balanceDiff < 0 ? '支出' : '収入'}として記録`}
+                    selected={recordDiff}
+                    onPress={() => setRecordDiff(!recordDiff)}
+                  />
+                </ChipRow>
+              ) : null}
+            </View>
+          ) : csvBalance && account.balanceCheckedAt ? (
+            <Text style={styles.hint}>
+              CSV の残高（{short(csvBalance.date)} 時点）は、{account.name}の残高を入力した日（
+              {short(account.balanceCheckedAt)}）より前なので使いません。
+            </Text>
           ) : (
             <Text style={styles.hint}>
               取り込んだあと、{account.name}の残高が実際と合っているか確認してください（ホームの「やること」に出ます）。
             </Text>
           )}
-          <Button title={`${selected.length} 件を取り込む`} onPress={run} disabled={selected.length === 0} />
+          <Button
+            title={selected.length === 0 && willSetBalance ? '残高だけ合わせる' : `${selected.length} 件を取り込む`}
+            onPress={run}
+            disabled={selected.length === 0 && !willSetBalance}
+          />
         </Card>
       ) : null}
     </Screen>
@@ -399,6 +506,8 @@ function CandidateRow({
             <ChipRow>
               {categories
                 .filter((c) => c.kind === input.kind)
+                // 「不明」を先頭に
+                .sort((a, b) => Number(b.id === UNKNOWN_CATEGORY_ID) - Number(a.id === UNKNOWN_CATEGORY_ID))
                 .map((c) => (
                   <Chip
                     key={c.id}
@@ -419,6 +528,11 @@ function CandidateRow({
 
 const styles = StyleSheet.create({
   hint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
+  summary: { fontSize: 14, fontWeight: '600', color: colors.text },
+  flex: { flex: 1, minWidth: 0 },
+  extra: { gap: spacing.xs },
+  extraRow: { fontSize: 12, color: colors.text },
+  balance: { gap: spacing.sm },
   row: {
     gap: 4,
     paddingVertical: spacing.sm,

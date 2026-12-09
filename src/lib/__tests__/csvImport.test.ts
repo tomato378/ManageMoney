@@ -5,6 +5,8 @@ import {
   detectColumns,
   findDuplicate,
   latestBalance,
+  matchStatement,
+  unmatchedRecords,
   parseCsv,
   parseDateCell,
   parseMoneyCell,
@@ -186,6 +188,61 @@ describe('登録済みの取引と重なる行', () => {
   });
 });
 
+describe('アプリの記録との突き合わせ', () => {
+  const row = (line: number, date: string, amount: number) => ({
+    line,
+    date,
+    description: '',
+    amount,
+    direction: 'out' as const,
+    balance: null,
+  });
+  const tx = (date: string, amount: number, memo = '') => ({
+    kind: 'expense' as const,
+    amount,
+    categoryId: 'food',
+    accountId: 'card',
+    toAccountId: null,
+    date,
+    memo,
+  });
+
+  it('同じ日付を先に当て、残りは ±3 日までのずれで当てる', () => {
+    let data = saveAccount(seedData(), { ...card });
+    data = saveTransaction(data, null, tx('2026-12-01', 150, 'a'));
+    data = saveTransaction(data, null, tx('2026-12-02', 150, 'b'));
+    data = saveTransaction(data, null, tx('2026-12-03', 980, 'レシート'));
+    data = saveTransaction(data, null, tx('2026-11-20', 500, '期間外'));
+    const rows = [
+      row(1, '2026-12-02', 150),
+      row(2, '2026-12-01', 150),
+      row(3, '2026-12-05', 980),
+      row(4, '2026-12-08', 980),
+    ];
+    const matched = matchStatement(rows, 'card', data.transactions);
+    expect(matched.get(1)?.memo).toBe('b');
+    expect(matched.get(2)?.memo).toBe('a');
+    // 12/3 のレシートは、2 日ずれた 12/5 の行に当たる。12/8 の行（5 日ずれ）は記録が無い
+    expect(matched.get(3)?.memo).toBe('レシート');
+    expect(matched.has(4)).toBe(false);
+    expect(unmatchedRecords(rows, 'card', data.transactions, matched)).toEqual([]);
+  });
+
+  it('明細の期間にあって、どの行にも当たらない記録を出す', () => {
+    let data = saveAccount(seedData(), { ...card });
+    data = saveTransaction(data, null, tx('2026-12-04', 300, '明細に無い'));
+    const rows = [row(1, '2026-12-01', 150), row(2, '2026-12-08', 980)];
+    const matched = matchStatement(rows, 'card', data.transactions);
+    expect(unmatchedRecords(rows, 'card', data.transactions, matched).map((t) => t.memo)).toEqual(['明細に無い']);
+  });
+
+  it('店名からカテゴリがわからない支出は「不明」にする', () => {
+    expect(suggestTransaction({ ...row(1, '2026-12-01', 1200), description: 'ｶ)ﾅｿﾞﾉﾐｾ' }, card, ctx).categoryId).toBe(
+      'unknown',
+    );
+  });
+});
+
 describe('importTransactions', () => {
   const inputs = [
     {
@@ -208,16 +265,34 @@ describe('importTransactions', () => {
     },
   ];
 
-  it('取引を登録し、CSV の残高に合わせて確認済みにする', () => {
+  it('取引を登録し、CSV の最後の日付の時点の残高に合わせて確認済みにする', () => {
     const data = importTransactions(saveAccount(seedData(), { ...bank, balance: 1000 }), 'bank', inputs, {
-      balance: 300000,
-      today: '2026-12-09',
+      balance: { amount: 300000, date: '2026-12-06' },
     });
     expect(data.transactions).toHaveLength(2);
     expect(data.accounts.find((a) => a.id === 'bank')).toMatchObject({
       balance: 300000,
-      balanceCheckedAt: '2026-12-09',
+      balanceCheckedAt: '2026-12-06',
+      balanceCheckedTime: null,
     });
+  });
+
+  it('CSV より後のアプリの取引は、CSV の残高に足す', () => {
+    let data = saveAccount(seedData(), { ...bank, balance: 1000 });
+    data = saveTransaction(data, null, { ...inputs[0], amount: 500, date: '2026-12-08', memo: 'あとの支出' });
+    data = importTransactions(data, 'bank', inputs, { balance: { amount: 300000, date: '2026-12-06' } });
+    expect(data.accounts.find((a) => a.id === 'bank')!.balance).toBe(300000 - 500);
+  });
+
+  it('差額を記録すると、記録していない支出として残り、残高は CSV のとおり', () => {
+    const data = importTransactions(saveAccount(seedData(), { ...bank, balance: 1000 }), 'bank', inputs, {
+      balance: { amount: 248000, date: '2026-12-06' },
+      recordDiff: { categoryId: 'unknown' },
+    });
+    // 記録では 1000 - 800 + 250000 = 250200。CSV は 248000 なので 2200 足りない
+    const diff = data.transactions.find((t) => t.memo.includes('残高の差額'));
+    expect(diff).toMatchObject({ kind: 'expense', amount: 2200, categoryId: 'unknown', date: '2026-12-06' });
+    expect(data.accounts.find((a) => a.id === 'bank')!.balance).toBe(248000);
   });
 
   it('残高が無ければ、残高は取引のぶん動き、確認をお願いする', () => {
@@ -225,11 +300,12 @@ describe('importTransactions', () => {
       saveAccount(seedData(), { ...bank, balance: 1000, balanceCheckedAt: '2026-12-01' }),
       'bank',
       inputs,
-      { balance: null, today: '2026-12-09' },
+      { balance: null },
     );
     expect(data.accounts.find((a) => a.id === 'bank')).toMatchObject({
       balance: 1000 - 800 + 250000,
-      balanceCheckedAt: null,
+      balanceCheckedAt: '2026-12-01',
+      balanceCheckRequested: true,
     });
   });
 });

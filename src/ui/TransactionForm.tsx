@@ -11,6 +11,7 @@ import { parseVoiceInput } from '@/lib/voice';
 import type { AdvancePerson, Transaction, TransactionInput, TransactionKind } from '@/types';
 import { PAYMENT_METHOD_KINDS } from '@/lib/defaults';
 import { Button, Card, Chip, ChipRow, Field, Input, Segmented, TextLink } from './components';
+import { BalanceEffectNote } from './BalanceEffectNote';
 import { DateInput } from './DateInput';
 import { confirmAsync, notify } from './dialog';
 import { colors, spacing } from './theme';
@@ -68,6 +69,8 @@ export function TransactionForm({
   const [toAccountId, setToAccountId] = useState(initial.toAccountId);
   const [date, setDate] = useState(initial.date);
   const [memo, setMemo] = useState(initial.memo);
+  // 残高の基準日と同じ日付のとき：残高を入力したあとの支払いか（null は記録した時刻で決める）
+  const [afterCheck, setAfterCheck] = useState<boolean | null>(initial.afterBalanceCheck ?? null);
   // 立替（支出）：相手と回収予定額
   const [isAdvance, setIsAdvance] = useState(!!initial.advance);
   const [people, setPeople] = useState<{ name: string; expectedText: string }[]>(
@@ -175,6 +178,7 @@ export function TransactionForm({
       toAccountId: kind === 'transfer' ? toAccountId : null,
       paymentMethodId: kind === 'expense' ? paymentMethodId : null,
       date,
+      afterBalanceCheck: afterCheck,
       // 回収のメモが空なら、立替の画面で記録したときと同じ「立替の回収：飲み会（佐藤）」にする
       memo:
         memo.trim() ||
@@ -398,6 +402,19 @@ export function TransactionForm({
           <Chip label="昨日" selected={date === addDays(today(), -1)} onPress={() => setDate(addDays(today(), -1))} />
           <DateInput value={date} onChange={setDate} label="日付" />
         </ChipRow>
+        <BalanceEffectNote
+          draft={{
+            kind,
+            amount,
+            accountId,
+            toAccountId: kind === 'transfer' ? toAccountId : null,
+            date,
+            auto: before?.auto ?? null,
+            createdAt: before?.createdAt,
+          }}
+          afterCheck={afterCheck}
+          onChangeAfterCheck={setAfterCheck}
+        />
       </Field>
 
       <Field label="メモ">

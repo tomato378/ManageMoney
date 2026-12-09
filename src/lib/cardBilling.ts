@@ -65,6 +65,13 @@ export function statementAmount(transactions: Transaction[], cardAccountId: stri
   return total;
 }
 
+/** その日に使った分を引き落とす支払日（その日を含む締め日の、翌月・翌々月の支払日） */
+export function paymentDateFor(billing: BillingDates, date: string): string {
+  const month = monthOf(date);
+  const closingMonth = date <= dayOf(month, billing.closingDay) ? month : addMonths(month, 1);
+  return dayOf(addMonths(closingMonth, billing.paymentMonthOffset), billing.paymentDay);
+}
+
 /** 「11/16〜12/15」 */
 export function formatPeriod(period: StatementPeriod): string {
   const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;

@@ -58,8 +58,13 @@ export function updateSettings(patch: Partial<AppSettings>) {
   update((d) => state.updateSettings(d, patch));
 }
 
-export function confirmBalance(accountId: string, balance: number, today: string) {
-  update((d) => state.confirmBalance(d, accountId, balance, today));
+export function confirmBalance(
+  accountId: string,
+  balance: number,
+  date: string,
+  options: state.ConfirmBalanceOptions = {},
+) {
+  update((d) => state.confirmBalance(d, accountId, balance, date, options));
 }
 
 export function dismissTask(taskId: string) {

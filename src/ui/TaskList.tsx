@@ -4,22 +4,31 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { confirmBalance, dismissTask } from '@/data/repo';
+import { UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen, parseAmount } from '@/lib/money';
 import { buildTasks, type Task } from '@/lib/tasks';
-import type { Account } from '@/types';
-import { Card, Input, SectionTitle, TextLink } from './components';
+import type { Account, Category } from '@/types';
+import { Card, Chip, ChipRow, Input, SectionTitle, TextLink } from './components';
 import { notify } from './dialog';
 import { colors, spacing } from './theme';
 
-/** 残高を直した結果のひとこと（「記録より ¥1,200 少なかったので直しました」） */
-function describeDiff(account: Account, balance: number): string {
+/** 記録との差（「記録より ¥1,200 少ない」「記録より未払いが ¥1,200 多い」） */
+function diffText(account: Account, diff: number): string {
+  if (account.type === 'credit') {
+    return `記録より未払いが ${formatYen(Math.abs(diff))} ${diff < 0 ? '多い' : '少ない'}`;
+  }
+  return `記録より ${formatYen(Math.abs(diff))} ${diff > 0 ? '多い' : '少ない'}`;
+}
+
+/** 残高を直した結果のひとこと（「記録より ¥1,200 少ないので直しました（不明の支出として記録）」） */
+function describeDiff(account: Account, balance: number, recorded: Category | null): string {
   const diff = balance - account.balance;
   if (diff === 0) return `${account.name}：記録どおりでした`;
-  if (account.type === 'credit') {
-    return `${account.name}：記録より未払いが ${formatYen(Math.abs(diff))} ${diff < 0 ? '多かった' : '少なかった'}ので直しました`;
-  }
-  return `${account.name}：記録より ${formatYen(Math.abs(diff))} ${diff > 0 ? '多かった' : '少なかった'}ので直しました`;
+  const what = diff < 0 ? '支出' : '収入';
+  return `${account.name}：${diffText(account, diff)}ので直しました${recorded ? `（${recorded.name}の${what}として記録）` : ''}`;
 }
+
+type RecordChoice = { categoryId: string | null } | null;
 
 /**
  * ホームの「やること」：登録の警告と、口座の残高の確認。
@@ -34,9 +43,10 @@ export function TaskList() {
   const [results, setResults] = useState<string[]>([]);
   if (tasks.length === 0 && results.length === 0) return null;
 
-  function confirm(account: Account, balance: number) {
-    setResults((prev) => [...prev, describeDiff(account, balance)]);
-    confirmBalance(account.id, balance, today);
+  function confirm(account: Account, balance: number, record: RecordChoice) {
+    const recorded = record ? (categories.find((c) => c.id === record.categoryId) ?? null) : null;
+    setResults((prev) => [...prev, describeDiff(account, balance, recorded)]);
+    confirmBalance(account.id, balance, today, { time: Date.now(), record });
   }
 
   return (
@@ -51,6 +61,7 @@ export function TaskList() {
             key={task.id}
             task={task}
             account={allAccounts.find((a) => a.id === task.accountId)!}
+            categories={categories}
             onConfirm={confirm}
           />
         ) : task.kind === 'advance' ? (
@@ -71,13 +82,18 @@ export function TaskList() {
 function BalanceTask({
   task,
   account,
+  categories,
   onConfirm,
 }: {
   task: Task;
   account: Account;
-  onConfirm: (account: Account, balance: number) => void;
+  categories: Category[];
+  onConfirm: (account: Account, balance: number, record: RecordChoice) => void;
 }) {
   const [text, setText] = useState('');
+  // 記録と違ったとき：入力した残高と、差額を何として記録するか
+  const [pending, setPending] = useState<number | null>(null);
+  const [categoryId, setCategoryId] = useState<string | null>(null);
   const credit = account.type === 'credit';
 
   function update() {
@@ -90,7 +106,52 @@ function BalanceTask({
       );
       return;
     }
-    onConfirm(account, credit ? -(value ?? 0) : (value ?? 0));
+    const balance = credit ? -(value ?? 0) : (value ?? 0);
+    if (balance === account.balance) {
+      onConfirm(account, balance, null);
+      return;
+    }
+    const diff = balance - account.balance;
+    setCategoryId(diff < 0 ? UNKNOWN_CATEGORY_ID : (categories.find((c) => c.kind === 'income')?.id ?? null));
+    setPending(balance);
+  }
+
+  if (pending !== null) {
+    const diff = pending - account.balance;
+    const kind = diff < 0 ? 'expense' : 'income';
+    const choices = categories.filter((c) => c.kind === kind);
+    return (
+      <View style={styles.task}>
+        <Text style={styles.title}>
+          💰 {account.name}：{diffText(account, diff)}です
+        </Text>
+        <Text style={styles.detail}>
+          {kind === 'expense'
+            ? `記録していない支出が ${formatYen(Math.abs(diff))} あるようです。何に使ったかわからなければ「不明」のまま記録できます（レポートに「不明」として出ます）。`
+            : `記録していない入金が ${formatYen(Math.abs(diff))} あるようです。収入として記録できます。`}
+        </Text>
+        <ChipRow>
+          {choices.map((c) => (
+            <Chip
+              key={c.id}
+              label={c.name}
+              icon={c.icon}
+              color={c.color}
+              selected={c.id === categoryId}
+              onPress={() => setCategoryId(c.id)}
+            />
+          ))}
+        </ChipRow>
+        <View style={styles.actions}>
+          <TextLink title="戻る" onPress={() => setPending(null)} />
+          <TextLink title="残高だけ直す" onPress={() => onConfirm(account, pending, null)} />
+          <TextLink
+            title={kind === 'expense' ? '支出として記録' : '収入として記録'}
+            onPress={() => onConfirm(account, pending, { categoryId })}
+          />
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -107,7 +168,7 @@ function BalanceTask({
         accessibilityLabel={`${account.name}の${credit ? '未払い額' : '残高'}`}
       />
       <View style={styles.actions}>
-        <TextLink title="合っている" onPress={() => onConfirm(account, account.balance)} />
+        <TextLink title="合っている" onPress={() => onConfirm(account, account.balance, null)} />
         <TextLink title="更新" onPress={update} />
       </View>
     </View>

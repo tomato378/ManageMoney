@@ -1,4 +1,5 @@
 import { migratePaymentMethods, type AppData } from '@/data/state';
+import { DEFAULT_CATEGORIES, UNKNOWN_CATEGORY_ID } from './defaults';
 
 const APP = 'managemoney';
 const VERSION = 1;
@@ -21,12 +22,15 @@ export function normalizeData(value: unknown): AppData | null {
   if (!isObject(value)) return null;
   if (!LIST_KEYS.every((key) => Array.isArray(value[key]))) return null;
   const settings = isObject(value.settings) ? value.settings : {};
+  // 「不明」カテゴリが無い（前のバージョンの）データには足す
+  const categories = value.categories as AppData['categories'];
+  const unknown = DEFAULT_CATEGORIES.find((c) => c.id === UNKNOWN_CATEGORY_ID)!;
   return migratePaymentMethods({
     accounts: value.accounts as AppData['accounts'],
     paymentMethods: Array.isArray(value.paymentMethods)
       ? (value.paymentMethods as AppData['paymentMethods'])
       : undefined,
-    categories: value.categories as AppData['categories'],
+    categories: categories.some((c) => c.id === UNKNOWN_CATEGORY_ID) ? categories : [...categories, { ...unknown }],
     transactions: value.transactions as AppData['transactions'],
     budgets: value.budgets as AppData['budgets'],
     goals: value.goals as AppData['goals'],

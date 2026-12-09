@@ -1,4 +1,5 @@
 import type { Account, Category, Transaction, TransactionInput } from '@/types';
+import { UNKNOWN_CATEGORY_ID } from './defaults';
 import { guessCategoryId } from './receipt';
 
 /**
@@ -253,22 +254,90 @@ export function readStatement(rows: string[][], mapping: ColumnMapping, accountT
 
 // ---- 取引にする ----
 
-/** その口座で、同じ日・同じ金額・同じ向きのお金の動きがすでに記録されているか（手入力・自動の引き落とし） */
+/** 日付の差（日） */
+function daysBetween(a: string, b: string): number {
+  return (
+    Math.abs(
+      Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10)) -
+        Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)),
+    ) / 86_400_000
+  );
+}
+
+/** その口座で、行と同じ向き・同じ金額のお金の動きか */
+function sameMovement(row: StatementRow, accountId: string, t: Transaction): boolean {
+  if (t.amount !== row.amount) return false;
+  const out = (t.kind === 'expense' || t.kind === 'transfer') && t.accountId === accountId;
+  const inn =
+    (t.kind === 'income' && t.accountId === accountId) || (t.kind === 'transfer' && t.toAccountId === accountId);
+  return row.direction === 'out' ? out : inn;
+}
+
+/**
+ * その口座で、同じ金額・同じ向きのお金の動きがすでに記録されているか（手入力・自動の引き落とし）。
+ * toleranceDays 日までの日付のずれは許し（デビットの反映遅れなど）、いちばん近い日付のものを返す。
+ */
 export function findDuplicate(
   row: StatementRow,
   accountId: string,
   transactions: Transaction[],
   used: Set<string> = new Set(),
+  toleranceDays = 0,
 ): Transaction | null {
-  return (
-    transactions.find((t) => {
-      if (used.has(t.id) || t.date !== row.date || t.amount !== row.amount) return false;
-      const out = (t.kind === 'expense' || t.kind === 'transfer') && t.accountId === accountId;
-      const inn =
-        (t.kind === 'income' && t.accountId === accountId) || (t.kind === 'transfer' && t.toAccountId === accountId);
-      return row.direction === 'out' ? out : inn;
-    }) ?? null
-  );
+  let best: Transaction | null = null;
+  let bestDays = Infinity;
+  for (const t of transactions) {
+    if (used.has(t.id) || !sameMovement(row, accountId, t)) continue;
+    const days = daysBetween(t.date, row.date);
+    if (days <= toleranceDays && days < bestDays) {
+      best = t;
+      bestDays = days;
+    }
+  }
+  return best;
+}
+
+/** 照合で許す日付のずれ（日） */
+export const MATCH_TOLERANCE_DAYS = 3;
+
+/**
+ * 明細の各行を、アプリの記録と突き合わせる（1 つの取引は 1 行にだけ当てる）。
+ * まず同じ日付どうし、次に ±3 日までのずれで当てる。行番号 → 当たった取引。
+ */
+export function matchStatement(
+  rows: StatementRow[],
+  accountId: string,
+  transactions: Transaction[],
+): Map<number, Transaction> {
+  const matched = new Map<number, Transaction>();
+  const used = new Set<string>();
+  for (const tolerance of [0, MATCH_TOLERANCE_DAYS]) {
+    for (const row of rows) {
+      if (matched.has(row.line)) continue;
+      const hit = findDuplicate(row, accountId, transactions, used, tolerance);
+      if (!hit) continue;
+      matched.set(row.line, hit);
+      used.add(hit.id);
+    }
+  }
+  return matched;
+}
+
+/** 明細の期間にあるのに、明細のどの行にも当たらなかったアプリの記録（その口座のお金が動く取引） */
+export function unmatchedRecords(
+  rows: StatementRow[],
+  accountId: string,
+  transactions: Transaction[],
+  matched: Map<number, Transaction>,
+): Transaction[] {
+  if (rows.length === 0) return [];
+  const dates = rows.map((r) => r.date).sort();
+  const [first, last] = [dates[0], dates[dates.length - 1]];
+  const ids = new Set([...matched.values()].map((t) => t.id));
+  return transactions
+    .filter((t) => (t.accountId === accountId || t.toAccountId === accountId) && t.date >= first && t.date <= last)
+    .filter((t) => !ids.has(t.id))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 const ATM = /ATM|ＡＴＭ|カードシュッキン|カード出金|引出|ヒキダシ|ｶｰﾄﾞ/i;
@@ -294,7 +363,11 @@ export function suggestTransaction(
     if (account.type !== 'credit' && cash && ATM.test(row.description)) {
       return { ...base, kind: 'transfer', categoryId: null, toAccountId: cash.id };
     }
-    const fallback = ctx.categories.find((c) => c.kind === 'expense' && c.id === 'other-expense') ?? null;
+    // 店名からわからなければ「不明」（あとで選べる）
+    const fallback =
+      ctx.categories.find((c) => c.id === UNKNOWN_CATEGORY_ID) ??
+      ctx.categories.find((c) => c.kind === 'expense' && c.id === 'other-expense') ??
+      null;
     return {
       ...base,
       kind: 'expense',

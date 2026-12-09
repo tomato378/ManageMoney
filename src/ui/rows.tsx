@@ -5,6 +5,7 @@ import { useData } from '@/data/DataProvider';
 import type { BudgetStatus, GoalProgress } from '@/lib/calc';
 import { formatDate } from '@/lib/date';
 import { peopleLabel } from '@/lib/advance';
+import { recordOnlyAccountIds } from '@/lib/balanceEffect';
 import { formatYen } from '@/lib/money';
 import type { Account, Category, Goal, Transaction } from '@/types';
 import { Amount, IconBadge, ProgressBar, Row } from './components';
@@ -21,7 +22,9 @@ export function TransactionRow({
   accounts: Account[];
   showDate?: boolean;
 }) {
-  const { allPaymentMethods } = useData();
+  const { allPaymentMethods, allAccounts, transactions } = useData();
+  // 残高の基準日より前などで、残高を動かしていない取引
+  const recordOnly = recordOnlyAccountIds({ accounts: allAccounts, transactions }, tx);
   const category = categories.find((c) => c.id === tx.categoryId);
   // 支払い方法で払った支出は、口座ではなく支払い方法の名前（QUICPay など）を出す
   const methodName = allPaymentMethods.find((m) => m.id === tx.paymentMethodId)?.name;
@@ -37,6 +40,11 @@ export function TransactionRow({
     tx.memo || null,
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
     tx.auto ? '自動' : null,
+    recordOnly.length > 0
+      ? tx.kind === 'transfer' && recordOnly.length === 1
+        ? `${accountName(recordOnly[0])}は記録のみ`
+        : '記録のみ（残高は動かさない）'
+      : null,
     tx.advance
       ? tx.advance.settled
         ? `立替・精算済み（自分の分 ${formatYen(tx.advance.ownAmount ?? 0)}）`

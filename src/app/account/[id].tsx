@@ -25,6 +25,11 @@ function parseDay(text: string): number | null {
   return Number.isInteger(day) && day >= 1 && day <= 31 ? day : null;
 }
 
+/** 残高を入力した時刻（ミリ秒） */
+function currentTime(): number {
+  return Date.now();
+}
+
 export default function AccountEditScreen() {
   const { id, type: initialType } = useLocalSearchParams<{ id: string; type?: AccountType }>();
   const { accounts, paymentMethods, transactions } = useData();
@@ -94,8 +99,14 @@ export default function AccountEditScreen() {
       sortOrder: existing?.sortOrder ?? accounts.length,
       archived: false,
       billing: nextBilling,
-      // 新しく作ったときと残高を書き換えたときは、今日確認したことにする
-      balanceCheckedAt: !existing || existing.balance !== balance ? today() : (existing.balanceCheckedAt ?? null),
+      // 新しく作ったときと残高を書き換えたときは、今日・今の時点の残高にする（それより前の取引は残高を動かさない）
+      ...(!existing || existing.balance !== balance
+        ? { balanceCheckedAt: today(), balanceCheckedTime: currentTime(), balanceCheckRequested: false }
+        : {
+            balanceCheckedAt: existing.balanceCheckedAt ?? null,
+            balanceCheckedTime: existing.balanceCheckedTime ?? null,
+            balanceCheckRequested: existing.balanceCheckRequested,
+          }),
     });
     router.back();
   }
@@ -150,8 +161,15 @@ export default function AccountEditScreen() {
           placeholder="0"
         />
         {existing?.balanceCheckedAt ? (
-          <Text style={styles.hint}>残高を最後に確認した日：{formatDate(existing.balanceCheckedAt)}</Text>
-        ) : null}
+          <Text style={styles.hint}>
+            {formatDate(existing.balanceCheckedAt)}{' '}
+            時点の残高です。それより前の日付の取引は記録だけで、残高は動かしません。
+          </Text>
+        ) : (
+          <Text style={styles.hint}>
+            入力した日の時点の残高になります。それより前の日付の取引（昔のレシートなど）は記録だけで、残高は動かしません。
+          </Text>
+        )}
       </Field>
       {type === 'credit' ? (
         <Card style={styles.billing}>

@@ -1,5 +1,5 @@
 import { ownShare, reimbursementsOf } from '@/lib/advance';
-import { balanceDeltaDiff } from '@/lib/calc';
+import { effectiveDeltas, settledPayment } from '@/lib/balanceEffect';
 import {
   formatPeriod,
   lastPaymentDateOnOrBefore,
@@ -62,11 +62,75 @@ function upsert<T extends { id: string }>(items: T[], item: T): T[] {
 
 // ---- 口座 ----
 
-/** 実際の残高を確認して入力した（取引は作らず、残高だけ直す） */
-export function confirmBalance(data: AppData, accountId: string, balance: number, today: string): AppData {
+export interface ConfirmBalanceOptions {
+  /** 確認した時刻（ミリ秒）。null なら基準日の取引はすべて確認した残高に含まれている（CSV の残高など） */
+  time?: number | null;
+  /** 記録との差額を、記録していなかった支出・収入として残す（カテゴリ。null は未分類） */
+  record?: { categoryId: string | null } | null;
+  now?: number;
+}
+
+/** 記録上の、基準日（date・time）時点のその口座の残高（今の残高から、それより後の取引の分を戻す） */
+export function expectedBalanceAt(data: AppData, accountId: string, date: string, time: number | null): number {
+  const account = data.accounts.find((a) => a.id === accountId);
+  if (!account) return 0;
+  const asOf = withAsOf(data, accountId, date, time);
+  return account.balance - laterDelta(asOf, accountId);
+}
+
+function withAsOf(data: AppData, accountId: string, date: string, time: number | null): AppData {
   return {
     ...data,
-    accounts: data.accounts.map((a) => (a.id === accountId ? { ...a, balance, balanceCheckedAt: today } : a)),
+    accounts: data.accounts.map((a) =>
+      a.id === accountId ? { ...a, balanceCheckedAt: date, balanceCheckedTime: time, balanceCheckRequested: false } : a,
+    ),
+  };
+}
+
+/** 基準日より後の（残高を動かす）取引による、その口座の増減の合計 */
+function laterDelta(data: AppData, accountId: string): number {
+  return data.transactions.reduce((sum, t) => sum + (effectiveDeltas(data, t)[accountId] ?? 0), 0);
+}
+
+/**
+ * 実際の残高を確認して入力した。date（と time）をその口座の残高の基準日にし、
+ * 残高は「確認した額 ＋ 基準日より後の取引」にする（基準日は過去の日付でもよい：CSV の最後の日付など）。
+ * record を渡すと、記録との差額を基準日の支出・収入として残す（その取引は確認した残高に含まれる）。
+ */
+export function confirmBalance(
+  data: AppData,
+  accountId: string,
+  balance: number,
+  date: string,
+  options: ConfirmBalanceOptions = {},
+): AppData {
+  const time = options.time ?? null;
+  const account = data.accounts.find((a) => a.id === accountId);
+  if (!account) return data;
+  let next = withAsOf(data, accountId, date, time);
+  const later = laterDelta(next, accountId);
+  const diff = balance - (account.balance - later);
+  if (options.record && diff !== 0) {
+    next = saveTransaction(
+      next,
+      null,
+      {
+        kind: diff < 0 ? 'expense' : 'income',
+        amount: Math.abs(diff),
+        categoryId: options.record.categoryId,
+        accountId,
+        toAccountId: null,
+        paymentMethodId: null,
+        date,
+        memo: diff < 0 ? '記録していない支出（残高の差額）' : '記録していない入金（残高の差額）',
+        afterBalanceCheck: false,
+      },
+      options.now,
+    );
+  }
+  return {
+    ...next,
+    accounts: next.accounts.map((a) => (a.id === accountId ? { ...a, balance: balance + later } : a)),
   };
 }
 
@@ -159,6 +223,45 @@ function applyBalanceDeltas(accounts: Account[], deltas: Record<string, number>)
 }
 
 /**
+ * 取引を before から after に変え（新規は before = null、削除は after = null）、残高を動かす。
+ * 残高は、変える時点の口座の基準日で「残高を動かす」取引の分だけ動く（balanceEffect.ts）。
+ */
+function applyChange(data: AppData, before: Transaction | null, after: Transaction | null): AppData {
+  const deltas: Record<string, number> = {};
+  const add = (from: Record<string, number>, sign: number) => {
+    for (const [id, amount] of Object.entries(from)) deltas[id] = (deltas[id] ?? 0) + sign * amount;
+  };
+  if (before) add(effectiveDeltas(data, before), -1);
+  if (after) add(effectiveDeltas(data, after), 1);
+  let transactions = data.transactions;
+  if (before && !after) transactions = transactions.filter((t) => t.id !== before.id);
+  if (after) transactions = upsert(transactions, after);
+  return { ...data, transactions, accounts: applyBalanceDeltas(data.accounts, deltas) };
+}
+
+/**
+ * 引き落とし済みの期間のカードの利用を後から追加・変更・削除したら、その支払日の自動引き落としの額を直す
+ * （0 円以下になったら消す）。銀行とカードの残高は、それぞれの基準日のルールで動く。
+ */
+function resyncCardPayments(data: AppData, changed: (Transaction | null)[]): AppData {
+  let next = data;
+  const done = new Set<string>();
+  for (const tx of changed) {
+    if (!tx || tx.auto || !tx.accountId) continue;
+    const card = next.accounts.find((a) => a.id === tx.accountId && a.billing);
+    if (!card?.billing) continue;
+    const settled = settledPayment(tx, card, next.transactions);
+    if (!settled?.auto || done.has(settled.auto.id)) continue;
+    done.add(settled.auto.id);
+    const auto = settled.auto;
+    const amount = statementAmount(next.transactions, card.id, statementPeriod(card.billing, settled.paymentDate));
+    if (amount === auto.amount) continue;
+    next = applyChange(next, auto, amount > 0 ? { ...auto, amount } : null);
+  }
+  return next;
+}
+
+/**
  * 取引を保存し、関係する口座の残高も同時に増減する。
  * before は編集前の取引（新規なら null）。
  */
@@ -169,11 +272,7 @@ export function saveTransaction(
   now = Date.now(),
 ): AppData {
   const tx: Transaction = { ...input, id: before?.id ?? newId(), createdAt: before?.createdAt ?? now };
-  const next = {
-    ...data,
-    transactions: upsert(data.transactions, tx),
-    accounts: applyBalanceDeltas(data.accounts, balanceDeltaDiff(before, input)),
-  };
+  const next = resyncCardPayments(applyChange(data, before, tx), [before, tx]);
   return resyncAdvances(next, [tx.id, before?.reimbursement?.advanceId, input.reimbursement?.advanceId]);
 }
 
@@ -182,24 +281,26 @@ export function saveTransaction(
  * 立替を消したときは、その回収の記録をつながりの無い普通の収入に戻す（お金は実際に入っているので）。
  */
 export function deleteTransaction(data: AppData, tx: Transaction): AppData {
-  const transactions = data.transactions
-    .filter((t) => t.id !== tx.id)
-    .map((t) => (tx.advance && t.reimbursement?.advanceId === tx.id ? { ...t, reimbursement: null } : t));
-  const next = { ...data, transactions, accounts: applyBalanceDeltas(data.accounts, balanceDeltaDiff(tx, null)) };
+  const removed = applyChange(data, tx, null);
+  const transactions = removed.transactions.map((t) =>
+    tx.advance && t.reimbursement?.advanceId === tx.id ? { ...t, reimbursement: null } : t,
+  );
+  const next = resyncCardPayments({ ...removed, transactions }, [tx]);
   return resyncAdvances(next, [tx.reimbursement?.advanceId]);
 }
 
 // ---- 明細（CSV）の取り込み ----
 
 export interface ImportOptions {
-  /** CSV の残高に合わせる（いちばん新しい取引のあとの残高） */
-  balance: number | null;
-  today: string;
+  /** CSV の残高に合わせる：いちばん新しい取引のあとの残高と、その日付（その日を残高の基準日にする） */
+  balance: { amount: number; date: string } | null;
+  /** CSV の残高と記録の差額を、記録していない支出・収入として残す（カテゴリ） */
+  recordDiff?: { categoryId: string | null } | null;
 }
 
 /**
  * 明細の取引をまとめて登録する（残高もふつうの入力と同じく動く）。
- * CSV に残高があればその残高に合わせて「確認済み」にし、無ければ残高の確認をお願いする（確認日を消す）。
+ * CSV に残高があればその日の時点の残高として合わせ、無ければ「やること」で残高の確認をお願いする。
  */
 export function importTransactions(
   data: AppData,
@@ -212,10 +313,16 @@ export function importTransactions(
   inputs.forEach((input, i) => {
     next = saveTransaction(next, null, input, now + i);
   });
-  if (options.balance !== null) return confirmBalance(next, accountId, options.balance, options.today);
+  if (options.balance) {
+    return confirmBalance(next, accountId, options.balance.amount, options.balance.date, {
+      time: null,
+      record: options.recordDiff ?? null,
+      now: now + inputs.length,
+    });
+  }
   return {
     ...next,
-    accounts: next.accounts.map((a) => (a.id === accountId ? { ...a, balanceCheckedAt: null } : a)),
+    accounts: next.accounts.map((a) => (a.id === accountId ? { ...a, balanceCheckRequested: true } : a)),
   };
 }
 

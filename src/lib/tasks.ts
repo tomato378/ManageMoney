@@ -41,6 +41,7 @@ export function balanceCheckReason(account: Account, accounts: Account[], today:
   if (account.archived || !BALANCE_CHECK_TYPES.includes(account.type)) return null;
   const checkedAt = account.balanceCheckedAt;
   if (!checkedAt) return 'まだ残高を確認していません';
+  if (account.balanceCheckRequested) return '残高の無い明細を取り込みました';
 
   // カードの引き落としが終わった（支払日の翌日から）：引き落とし口座とカード自身
   const yesterday = addDays(today, -1);

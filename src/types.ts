@@ -12,8 +12,15 @@ export interface Account {
   cardLast4?: string | null;
   /** クレジットカードの引き落とし（自動振替）の設定 */
   billing?: CardBilling | null;
-  /** 残高を最後に確認・入力した日（YYYY-MM-DD）。無ければまだ確認していない */
+  /**
+   * 残高の基準日：残高を最後に確認・入力した日（YYYY-MM-DD）。無ければまだ確認していない。
+   * 残高はこの日の時点の実際の額で、これより前の日付の取引を後から入れても残高は動かさない
+   */
   balanceCheckedAt?: string | null;
+  /** 残高を確認・入力した時刻（ミリ秒）。null なら基準日の取引はすべて残高に含まれている（CSV の残高など） */
+  balanceCheckedTime?: number | null;
+  /** 残高の確認をお願いしたい（残高の無い明細を取り込んだあと） */
+  balanceCheckRequested?: boolean;
 }
 
 /**
@@ -89,6 +96,11 @@ export interface Transaction {
   /** YYYY-MM-DD */
   date: string;
   memo: string;
+  /**
+   * 口座の残高の基準日と同じ日付のときだけ使う：残高を入力したあとの支払いか（true なら残高を動かす）。
+   * 無ければ、残高を入力したあとに記録したかどうかで決める
+   */
+  afterBalanceCheck?: boolean | null;
   createdAt: number;
 }
 
