@@ -61,6 +61,12 @@ export default function HomeScreen() {
           <View style={styles.quickRow}>
             <QuickButton label="－ 支出" color={colors.expense} filled onPress={() => quickAdd({ kind: 'expense' })} />
             <QuickButton label="＋ 収入" color={colors.income} filled onPress={() => quickAdd({ kind: 'income' })} />
+            <QuickButton
+              label="⇄ 資金移動"
+              color={colors.transfer}
+              filled
+              onPress={() => quickAdd({ kind: 'transfer' })}
+            />
           </View>
           <View style={styles.quickRow}>
             <QuickButton label="📷 撮っておく" color={colors.primary} filled onPress={() => router.push('/capture')} />
@@ -139,7 +145,7 @@ export default function HomeScreen() {
   );
 }
 
-function quickAdd(params: { kind: 'expense' | 'income'; categoryId?: string }) {
+function quickAdd(params: { kind: 'expense' | 'income' | 'transfer'; categoryId?: string }) {
   router.push({ pathname: '/quick-add', params });
 }
 

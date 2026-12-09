@@ -19,7 +19,7 @@ import { VoiceInput } from './VoiceInput';
 const KIND_OPTIONS: { value: TransactionKind; label: string; color: string }[] = [
   { value: 'expense', label: '支出', color: colors.expense },
   { value: 'income', label: '収入', color: colors.income },
-  { value: 'transfer', label: '振替', color: colors.transfer },
+  { value: 'transfer', label: '資金移動', color: colors.transfer },
 ];
 
 /** 新しい取引の初期値。支出は設定の「デフォルトの支払い方法」（とその引き落とし口座）から始める */
@@ -164,7 +164,7 @@ export function TransactionForm({
       expected: parseAmount(p.expectedText),
     }));
     if (kind === 'transfer' && (!accountId || !toAccountId || accountId === toAccountId)) {
-      notify('振替元と振替先に別々の口座を選んでください');
+      notify('移動元と移動先に別々の口座を選んでください');
       return;
     }
     const input: TransactionInput = {
@@ -309,7 +309,9 @@ export function TransactionForm({
           <TextLink title="口座で選ぶ" onPress={() => setChooseByAccount(true)} />
         </Field>
       ) : (
-        <Field label={kind === 'transfer' ? '振替元' : kind === 'income' ? '入金先の口座' : '支払った口座'}>
+        <Field
+          label={kind === 'transfer' ? '移動元（お金が出る口座）' : kind === 'income' ? '入金先の口座' : '支払った口座'}
+        >
           <ChipRow>
             {kind !== 'transfer' ? (
               <Chip label="指定しない" selected={accountId === null} onPress={() => chooseAccount(null)} />
@@ -330,7 +332,7 @@ export function TransactionForm({
       )}
 
       {kind === 'transfer' ? (
-        <Field label="振替先">
+        <Field label="移動先（お金が入る口座）">
           <ChipRow>
             {accounts.map((a) => (
               <Chip key={a.id} label={a.name} selected={a.id === toAccountId} onPress={() => setToAccountId(a.id)} />

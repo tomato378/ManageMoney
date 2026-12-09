@@ -28,7 +28,7 @@ export function TransactionRow({
   const accountName = (id: string | null) => accounts.find((a) => a.id === id)?.name;
   const title =
     tx.kind === 'transfer'
-      ? `振替 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
+      ? `資金移動 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
       : tx.reimbursement
         ? '立替の回収'
         : (category?.name ?? '未分類');

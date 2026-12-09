@@ -117,7 +117,7 @@ export default function PaymentMethodEditScreen() {
         <Text style={styles.hint}>
           {linked
             ? linked.type === 'credit'
-              ? `使うと「${linked.name}」の未払いに加わります。引き落とし日に「銀行 → ${linked.name}」の振替を記録すると残高が合います。`
+              ? `使うと「${linked.name}」の未払いに加わります。引き落とし日に「銀行 → ${linked.name}」の資金移動を記録すると残高が合います（カードの口座で引き落とし日を設定すると自動で記録します）。`
               : `使うと「${linked.name}」の残高から減ります。`
             : 'この支払い方法で払ったお金が出ていく口座を選んでください（資産タブで口座を追加できます）。'}
         </Text>

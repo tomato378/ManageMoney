@@ -72,7 +72,8 @@ export default function AccountsScreen() {
           />
           <Text style={styles.cardHint}>
             QUICPay・iD・Olive
-            など「何で払ったか」を登録し、引き落とし先の口座に結びつけます。支出の入力やレシートの登録では、ここで登録した支払い方法を選びます。口座間の移動・振込・カードの引き落としは「振替」で記録します。
+            など「何で払ったか」を登録し、引き落とし先の口座に結びつけます。支出の入力やレシートの登録では、ここで登録した支払い方法を選びます。口座間の移動・振込・ATM
+            での引き出し・カードの引き落としは、ホームの「⇄ 資金移動」で記録します。
           </Text>
           {paymentMethods.length === 0 ? <Empty message="まだ登録されていません" /> : null}
           {paymentMethods.map((m) => {
