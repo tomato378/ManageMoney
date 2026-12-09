@@ -189,6 +189,36 @@ export function deleteTransaction(data: AppData, tx: Transaction): AppData {
   return resyncAdvances(next, [tx.reimbursement?.advanceId]);
 }
 
+// ---- 明細（CSV）の取り込み ----
+
+export interface ImportOptions {
+  /** CSV の残高に合わせる（いちばん新しい取引のあとの残高） */
+  balance: number | null;
+  today: string;
+}
+
+/**
+ * 明細の取引をまとめて登録する（残高もふつうの入力と同じく動く）。
+ * CSV に残高があればその残高に合わせて「確認済み」にし、無ければ残高の確認をお願いする（確認日を消す）。
+ */
+export function importTransactions(
+  data: AppData,
+  accountId: string,
+  inputs: TransactionInput[],
+  options: ImportOptions,
+  now = Date.now(),
+): AppData {
+  let next = data;
+  inputs.forEach((input, i) => {
+    next = saveTransaction(next, null, input, now + i);
+  });
+  if (options.balance !== null) return confirmBalance(next, accountId, options.balance, options.today);
+  return {
+    ...next,
+    accounts: next.accounts.map((a) => (a.id === accountId ? { ...a, balanceCheckedAt: null } : a)),
+  };
+}
+
 // ---- 立替 ----
 
 function reimbursedTotal(transactions: Transaction[], advanceId: string): number {

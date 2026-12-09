@@ -5,7 +5,7 @@ import { useData } from '@/data/DataProvider';
 import { updateSettings } from '@/data/repo';
 import type { CategoryKind } from '@/types';
 import { BackupCard } from '@/ui/BackupCard';
-import { Card, Chip, ChipRow, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
+import { Button, Card, Chip, ChipRow, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
 import { notify } from '@/ui/dialog';
 import { colors } from '@/ui/theme';
 
@@ -28,6 +28,14 @@ export default function SettingsScreen() {
 
   return (
     <Screen>
+      <Card>
+        <SectionTitle title="明細の取り込み（CSV）" />
+        <Text style={styles.importHint}>
+          銀行の入出金明細やクレジットカードの利用明細の CSV（ネットバンキング・Web
+          明細からダウンロードしたもの）から、取引をまとめて登録します。
+        </Text>
+        <Button title="明細 CSV を取り込む" variant="secondary" onPress={() => router.push('/import')} />
+      </Card>
       <BackupCard />
 
       <Card>
@@ -97,5 +105,6 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  importHint: { fontSize: 13, color: colors.subText, lineHeight: 19 },
   caption: { fontSize: 13, color: colors.subText, lineHeight: 19 },
 });

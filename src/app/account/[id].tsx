@@ -249,6 +249,13 @@ export default function AccountEditScreen() {
         などの「払い方」は、資産タブの「支払い方法」に登録して、この口座に結びつけます。
       </Text>
       <Button title="保存する" onPress={save} />
+      {existing && existing.type !== 'cash' ? (
+        <Button
+          title="明細 CSV を取り込む"
+          variant="secondary"
+          onPress={() => router.push({ pathname: '/import', params: { accountId: existing.id } })}
+        />
+      ) : null}
       {existing ? <Button title="削除する" variant="danger" onPress={remove} /> : null}
     </Screen>
   );

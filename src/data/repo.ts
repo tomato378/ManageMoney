@@ -77,3 +77,7 @@ export function settleAdvance(advanceId: string, categoryId: string | null) {
 export function reopenAdvance(advanceId: string) {
   update((d) => state.reopenAdvance(d, advanceId));
 }
+
+export function importTransactions(accountId: string, inputs: TransactionInput[], options: state.ImportOptions) {
+  update((d) => state.importTransactions(d, accountId, inputs, options));
+}
