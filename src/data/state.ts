@@ -1,3 +1,4 @@
+import { ownShare, reimbursementsOf } from '@/lib/advance';
 import { balanceDeltaDiff } from '@/lib/calc';
 import {
   formatPeriod,
@@ -168,18 +169,108 @@ export function saveTransaction(
   now = Date.now(),
 ): AppData {
   const tx: Transaction = { ...input, id: before?.id ?? newId(), createdAt: before?.createdAt ?? now };
-  return {
+  const next = {
     ...data,
     transactions: upsert(data.transactions, tx),
     accounts: applyBalanceDeltas(data.accounts, balanceDeltaDiff(before, input)),
   };
+  return resyncAdvances(next, [tx.id, before?.reimbursement?.advanceId, input.reimbursement?.advanceId]);
 }
 
+/**
+ * 取引を削除し、口座残高を戻す。
+ * 立替を消したときは、その回収の記録をつながりの無い普通の収入に戻す（お金は実際に入っているので）。
+ */
 export function deleteTransaction(data: AppData, tx: Transaction): AppData {
+  const transactions = data.transactions
+    .filter((t) => t.id !== tx.id)
+    .map((t) => (tx.advance && t.reimbursement?.advanceId === tx.id ? { ...t, reimbursement: null } : t));
+  const next = { ...data, transactions, accounts: applyBalanceDeltas(data.accounts, balanceDeltaDiff(tx, null)) };
+  return resyncAdvances(next, [tx.reimbursement?.advanceId]);
+}
+
+// ---- 立替 ----
+
+function reimbursedTotal(transactions: Transaction[], advanceId: string): number {
+  return reimbursementsOf(transactions, advanceId).reduce((sum, r) => sum + r.amount, 0);
+}
+
+/** 精算済みの立替の自分の分を、今の回収額・立替額で計算し直す（回収や立替額を直した・消したとき） */
+function resyncAdvances(data: AppData, advanceIds: (string | null | undefined)[]): AppData {
+  const ids = new Set(advanceIds.filter((id): id is string => !!id));
+  let changed = false;
+  const transactions = data.transactions.map((t) => {
+    if (!ids.has(t.id) || !t.advance?.settled) return t;
+    const ownAmount = ownShare(t.amount, reimbursedTotal(data.transactions, t.id));
+    if (ownAmount === t.advance.ownAmount) return t;
+    changed = true;
+    return { ...t, advance: { ...t.advance, ownAmount } };
+  });
+  return changed ? { ...data, transactions } : data;
+}
+
+export interface ReimbursementInput {
+  amount: number;
+  /** 入金先の口座 */
+  accountId: string | null;
+  date: string;
+  person: string | null;
+}
+
+/** 立替の回収を、その立替につながった収入として記録する（家計簿の収入には入らない） */
+export function recordReimbursement(
+  data: AppData,
+  advanceId: string,
+  input: ReimbursementInput,
+  now = Date.now(),
+): AppData {
+  const advance = data.transactions.find((t) => t.id === advanceId);
+  if (!advance?.advance) return data;
+  return saveTransaction(
+    data,
+    null,
+    {
+      kind: 'income',
+      amount: input.amount,
+      categoryId: null,
+      accountId: input.accountId,
+      toAccountId: null,
+      paymentMethodId: null,
+      date: input.date,
+      memo: `立替の回収：${advance.memo || '立替'}${input.person ? `（${input.person}）` : ''}`,
+      reimbursement: { advanceId, person: input.person },
+    },
+    now,
+  );
+}
+
+/** 精算する：自分の分（立替額 − 回収額）を、選んだカテゴリで立て替えた日の支出にする */
+export function settleAdvance(data: AppData, advanceId: string, categoryId: string | null): AppData {
   return {
     ...data,
-    transactions: data.transactions.filter((t) => t.id !== tx.id),
-    accounts: applyBalanceDeltas(data.accounts, balanceDeltaDiff(tx, null)),
+    transactions: data.transactions.map((t) =>
+      t.id === advanceId && t.advance
+        ? {
+            ...t,
+            categoryId: categoryId ?? t.categoryId,
+            advance: {
+              ...t.advance,
+              settled: true,
+              ownAmount: ownShare(t.amount, reimbursedTotal(data.transactions, t.id)),
+            },
+          }
+        : t,
+    ),
+  };
+}
+
+/** 精算を取り消す（家計簿の支出は全額に戻る） */
+export function reopenAdvance(data: AppData, advanceId: string): AppData {
+  return {
+    ...data,
+    transactions: data.transactions.map((t) =>
+      t.id === advanceId && t.advance ? { ...t, advance: { ...t.advance, settled: false, ownAmount: null } } : t,
+    ),
   };
 }
 

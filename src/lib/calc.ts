@@ -52,13 +52,24 @@ export interface MonthSummary {
   net: number;
 }
 
+/**
+ * 家計簿（収支・カテゴリ別・予算）で数える金額。口座の残高は常に amount で動く。
+ * - 立替の回収は収入に入れない（0）
+ * - 精算した立替は自分の分（ownAmount）だけ。精算前は全額
+ */
+export function householdAmount(tx: Transaction): number {
+  if (tx.kind === 'income' && tx.reimbursement) return 0;
+  if (tx.kind === 'expense' && tx.advance?.settled) return tx.advance.ownAmount ?? 0;
+  return tx.amount;
+}
+
 /** 振替は収支に含めない */
 export function summarizeTransactions(txs: Transaction[]): MonthSummary {
   let income = 0;
   let expense = 0;
   for (const tx of txs) {
-    if (tx.kind === 'income') income += tx.amount;
-    else if (tx.kind === 'expense') expense += tx.amount;
+    if (tx.kind === 'income') income += householdAmount(tx);
+    else if (tx.kind === 'expense') expense += householdAmount(tx);
   }
   return { income, expense, net: income - expense };
 }
@@ -73,10 +84,11 @@ export function expenseByCategory(txs: Transaction[]): CategoryTotal[] {
   const totals = new Map<string | null, number>();
   for (const tx of txs) {
     if (tx.kind !== 'expense') continue;
-    totals.set(tx.categoryId, (totals.get(tx.categoryId) ?? 0) + tx.amount);
+    totals.set(tx.categoryId, (totals.get(tx.categoryId) ?? 0) + householdAmount(tx));
   }
   return [...totals.entries()]
     .map(([categoryId, amount]) => ({ categoryId, amount }))
+    .filter((t) => t.amount > 0)
     .sort((a, b) => b.amount - a.amount);
 }
 

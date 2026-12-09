@@ -26,8 +26,11 @@ function describeDiff(account: Account, balance: number): string {
  * 残高は入力した値に書き換えるだけで、取引は作らない。
  */
 export function TaskList() {
-  const { allAccounts, allPaymentMethods, settings, today } = useData();
-  const tasks = buildTasks({ accounts: allAccounts, paymentMethods: allPaymentMethods, settings }, today);
+  const { allAccounts, allPaymentMethods, settings, transactions, categories, today } = useData();
+  const tasks = buildTasks(
+    { accounts: allAccounts, paymentMethods: allPaymentMethods, settings, transactions, categories },
+    today,
+  );
   const [results, setResults] = useState<string[]>([]);
   if (tasks.length === 0 && results.length === 0) return null;
 
@@ -50,6 +53,8 @@ export function TaskList() {
             account={allAccounts.find((a) => a.id === task.accountId)!}
             onConfirm={confirm}
           />
+        ) : task.kind === 'advance' ? (
+          <AdvanceTask key={task.id} task={task} />
         ) : (
           <SetupTask key={task.id} task={task} />
         ),
@@ -104,6 +109,18 @@ function BalanceTask({
       <View style={styles.actions}>
         <TextLink title="合っている" onPress={() => onConfirm(account, account.balance)} />
         <TextLink title="更新" onPress={update} />
+      </View>
+    </View>
+  );
+}
+
+function AdvanceTask({ task }: { task: Task }) {
+  return (
+    <View style={styles.task}>
+      <Text style={styles.title}>🤝 {task.title}</Text>
+      <Text style={styles.detail}>{task.detail}</Text>
+      <View style={styles.actions}>
+        <TextLink title="回収・精算" onPress={() => router.push(task.href as Href)} />
       </View>
     </View>
   );

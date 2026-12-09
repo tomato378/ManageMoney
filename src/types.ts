@@ -82,6 +82,10 @@ export interface Transaction {
   paymentMethodId?: string | null;
   /** 自動で作った取引の印（カードの引き落としの振替） */
   auto?: { type: 'cardPayment'; cardAccountId: string; paymentDate: string } | null;
+  /** 立替（支出だけ）。精算すると家計簿の支出は自分の分（ownAmount）だけになる */
+  advance?: Advance | null;
+  /** 立替の回収（収入だけ）。家計簿の収入には入れない */
+  reimbursement?: { advanceId: string; person: string | null } | null;
   /** YYYY-MM-DD */
   date: string;
   memo: string;
@@ -89,6 +93,23 @@ export interface Transaction {
 }
 
 export type TransactionInput = Omit<Transaction, 'id' | 'createdAt'>;
+
+/** 立て替えた相手と、回収する予定の額（任意） */
+export interface AdvancePerson {
+  name: string;
+  expected: number | null;
+}
+
+/**
+ * 立替。口座の残高は全額で動く。精算するまでは家計簿の支出も全額で、
+ * 精算すると「立替額 − 回収額」を自分の分として、その取引のカテゴリ・日付で計上する。
+ */
+export interface Advance {
+  people: AdvancePerson[];
+  settled: boolean;
+  /** 精算したときの自分の分（精算前は null） */
+  ownAmount: number | null;
+}
 
 export interface Budget {
   /** カテゴリ予算は categoryId、全体予算は TOTAL_BUDGET_ID */

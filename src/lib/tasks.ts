@@ -1,21 +1,24 @@
 import type { AppData } from '@/data/state';
 import type { Account, AccountType } from '@/types';
+import { advanceSummary, advanceTitle, openAdvances, peopleLabel } from './advance';
 import { dayOf, lastPaymentDateOnOrBefore } from './cardBilling';
 import { addDays, addMonths, monthOf } from './date';
+import { formatYen } from './money';
 
 /**
  * ホームの「やること」（純粋関数）。
  * - 登録の警告：銀行・カード・支払い方法が無い、引き落とし口座や引き落とし日が設定されていない
  * - 残高の確認：前回の確認から 1 か月たった、またはカードの引き落としが終わった口座
+ * - 立替の回収待ち：精算していない立替
  */
 export interface Task {
   id: string;
-  kind: 'setup' | 'balance';
+  kind: 'setup' | 'balance' | 'advance';
   title: string;
   detail: string;
   /** 残高の確認の対象 */
   accountId?: string;
-  /** 登録の警告で開く画面 */
+  /** 登録の警告・立替で開く画面 */
   href?: string;
   /** 「不要」で消せる（カードを持っていない人など） */
   dismissible?: boolean;
@@ -52,7 +55,11 @@ export function balanceCheckReason(account: Account, accounts: Account[], today:
   return null;
 }
 
-export function buildTasks(data: Pick<AppData, 'accounts' | 'paymentMethods' | 'settings'>, today: string): Task[] {
+export function buildTasks(
+  data: Pick<AppData, 'accounts' | 'paymentMethods' | 'settings'> &
+    Partial<Pick<AppData, 'transactions' | 'categories'>>,
+  today: string,
+): Task[] {
   const accounts = data.accounts.filter((a) => !a.archived);
   const methods = data.paymentMethods.filter((m) => !m.archived);
   const dismissed = new Set(data.settings.dismissedTaskIds ?? []);
@@ -70,6 +77,26 @@ export function buildTasks(data: Pick<AppData, 'accounts' | 'paymentMethods' | '
           : `${account.name}の残高を確認してください`,
       detail: reason,
       accountId: account.id,
+    });
+  }
+
+  const transactions = data.transactions ?? [];
+  for (const tx of openAdvances(transactions)) {
+    const summary = advanceSummary(tx, transactions);
+    const category = data.categories?.find((c) => c.id === tx.categoryId)?.name;
+    const people = peopleLabel(tx);
+    tasks.push({
+      id: `advance:${tx.id}`,
+      kind: 'advance',
+      title: `立替の回収待ち：${advanceTitle(tx, category)} ${formatYen(tx.amount)}`,
+      detail: [
+        people ? `${people}から` : null,
+        `回収済み ${formatYen(summary.reimbursed)}`,
+        summary.expected > 0 ? `予定 ${formatYen(summary.expected)}` : null,
+      ]
+        .filter(Boolean)
+        .join('・'),
+      href: `/advance/${tx.id}`,
     });
   }
 

@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useData } from '@/data/DataProvider';
 import type { BudgetStatus, GoalProgress } from '@/lib/calc';
 import { formatDate } from '@/lib/date';
+import { peopleLabel } from '@/lib/advance';
 import { formatYen } from '@/lib/money';
 import type { Account, Category, Goal, Transaction } from '@/types';
 import { Amount, IconBadge, ProgressBar, Row } from './components';
@@ -28,12 +29,19 @@ export function TransactionRow({
   const title =
     tx.kind === 'transfer'
       ? `振替 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
-      : (category?.name ?? '未分類');
+      : tx.reimbursement
+        ? '立替の回収'
+        : (category?.name ?? '未分類');
   const subtitle = [
     showDate ? formatDate(tx.date) : null,
     tx.memo || null,
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
     tx.auto ? '自動' : null,
+    tx.advance
+      ? tx.advance.settled
+        ? `立替・精算済み（自分の分 ${formatYen(tx.advance.ownAmount ?? 0)}）`
+        : `立替・回収待ち（${peopleLabel(tx)}）`
+      : null,
   ]
     .filter(Boolean)
     .join('・');
@@ -46,7 +54,10 @@ export function TransactionRow({
         tx.kind === 'transfer' ? (
           <IconBadge icon="swap-horizontal" color={colors.transfer} />
         ) : (
-          <IconBadge icon={category?.icon ?? 'help'} color={category?.color ?? colors.subText} />
+          <IconBadge
+            icon={tx.reimbursement ? 'return-down-back' : (category?.icon ?? 'help')}
+            color={tx.reimbursement ? colors.income : (category?.color ?? colors.subText)}
+          />
         )
       }
       title={title}

@@ -1,4 +1,13 @@
-import { confirmBalance, dismissTask, saveAccount, savePaymentMethod, seedData, type AppData } from '@/data/state';
+import {
+  confirmBalance,
+  dismissTask,
+  saveAccount,
+  savePaymentMethod,
+  saveTransaction,
+  seedData,
+  settleAdvance,
+  type AppData,
+} from '@/data/state';
 import type { Account } from '@/types';
 import { buildTasks, nextMonthlyCheck } from '../tasks';
 
@@ -124,5 +133,33 @@ describe('残高の確認', () => {
     data = saveAccount(data, { ...bank, id: 'btc', type: 'crypto', balanceCheckedAt: null });
     data = saveAccount(data, { ...bank, id: 'old', archived: true, balanceCheckedAt: null });
     expect(ids(data)).toEqual([]);
+  });
+});
+
+describe('立替の回収待ち', () => {
+  it('精算していない立替がやることに出て、精算すると消える', () => {
+    let data = ready();
+    data = saveTransaction(data, null, {
+      kind: 'expense',
+      amount: 10000,
+      categoryId: 'food',
+      accountId: 'bank',
+      toAccountId: null,
+      date: '2026-11-20',
+      memo: '飲み会',
+      advance: { people: [{ name: '田中', expected: 5000 }], settled: false, ownAmount: null },
+    });
+    const id = data.transactions[0].id;
+    const tasks = buildTasks(data, '2026-12-06');
+    expect(tasks).toEqual([
+      expect.objectContaining({
+        id: `advance:${id}`,
+        kind: 'advance',
+        title: '立替の回収待ち：11/20 飲み会 ¥10,000',
+        detail: '田中から・回収済み ¥0・予定 ¥5,000',
+        href: `/advance/${id}`,
+      }),
+    ]);
+    expect(ids(settleAdvance(data, id, null))).toEqual([]);
   });
 });

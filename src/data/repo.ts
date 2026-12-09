@@ -65,3 +65,15 @@ export function confirmBalance(accountId: string, balance: number, today: string
 export function dismissTask(taskId: string) {
   update((d) => state.dismissTask(d, taskId));
 }
+
+export function recordReimbursement(advanceId: string, input: state.ReimbursementInput) {
+  update((d) => state.recordReimbursement(d, advanceId, input));
+}
+
+export function settleAdvance(advanceId: string, categoryId: string | null) {
+  update((d) => state.settleAdvance(d, advanceId, categoryId));
+}
+
+export function reopenAdvance(advanceId: string) {
+  update((d) => state.reopenAdvance(d, advanceId));
+}
