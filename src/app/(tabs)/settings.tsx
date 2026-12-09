@@ -7,6 +7,7 @@ import type { CategoryKind } from '@/types';
 import { BackupCard } from '@/ui/BackupCard';
 import { Button, Card, Chip, ChipRow, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
 import { notify } from '@/ui/dialog';
+import { SyncCard } from '@/ui/SyncCard';
 import { colors } from '@/ui/theme';
 
 const MAX_QUICK_BUTTONS = 4;
@@ -28,6 +29,7 @@ export default function SettingsScreen() {
 
   return (
     <Screen>
+      <SyncCard />
       <Card>
         <SectionTitle title="明細の取り込み（CSV）" />
         <Text style={styles.importHint}>

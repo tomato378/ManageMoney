@@ -5,6 +5,7 @@ import { monthOf, today as todayString } from '@/lib/date';
 import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Transaction } from '@/types';
 import { runCardPayments } from './cardPayments';
 import { getSnapshot, subscribe } from './store';
+import { startSyncEngine } from './sync';
 
 interface DataState {
   /** アーカイブ済みも含むすべての口座 */
@@ -62,11 +63,17 @@ function useCardPaymentSettlement() {
   }, []);
 }
 
+/** 別の端末との同期（同期コードを設定していれば、変更を送り、ほかの端末の変更を受け取る） */
+function useSync() {
+  useEffect(() => startSyncEngine(), []);
+}
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const data = useSyncExternalStore(subscribe, getSnapshot);
   const today = useToday();
   const thisMonth = monthOf(today);
   useCardPaymentSettlement();
+  useSync();
 
   const value = useMemo<DataState>(() => {
     const paymentMethods = data.paymentMethods.filter((m) => !m.archived).sort((a, b) => a.sortOrder - b.sortOrder);

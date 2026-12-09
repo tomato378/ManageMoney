@@ -3,7 +3,7 @@ import { notify } from '@/ui/dialog';
 import { seedData, type AppData } from './state';
 
 /**
- * データはこのブラウザの localStorage にだけ保存する（端末間で共有されない）。
+ * データはこのブラウザの localStorage に保存する（別の端末との同期は sync.ts が subscribe して行う）。
  * 画面は useSyncExternalStore で subscribe / getSnapshot を使って読む。
  */
 const DATA_KEY = 'managemoney:v1';

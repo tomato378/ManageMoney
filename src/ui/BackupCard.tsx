@@ -17,7 +17,7 @@ function downloadText(fileName: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
-/** データはこのブラウザにしかないので、JSON ファイルへの書き出しと復元を用意する */
+/** データはこのブラウザに保存しているので（同期していなければここにしかない）、JSON ファイルへの書き出しと復元を用意する */
 export function BackupCard() {
   const lastBackupAt = useSyncExternalStore(subscribe, getLastBackupAt);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -48,9 +48,8 @@ export function BackupCard() {
     <Card>
       <SectionTitle title="データのバックアップ" />
       <Text style={styles.caption}>
-        データはこのブラウザの中だけに保存されています。PC
-        とスマホでは共有されず、ブラウザのデータを消すと消えてしまいます。
-        ときどき書き出しておき、別の端末へ移すときはそのファイルを「復元」で読み込んでください。
+        データはこのブラウザの中に保存されています。「別の端末と同期」を使っていなければ、ブラウザのデータを消すと消えてしまいます。
+        ときどき書き出しておき、必要なときはそのファイルを「復元」で読み込んでください（同期中に復元すると、ほかの端末も復元した内容になります）。
       </Text>
       <Text style={styles.last}>
         最後の書き出し：{lastBackupAt ? formatDate(toDateString(new Date(lastBackupAt))) : 'まだありません'}

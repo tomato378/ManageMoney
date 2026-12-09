@@ -19,6 +19,7 @@ export default function RootLayout() {
         <Stack.Screen name="transaction/[id]" options={{ title: '取引' }} />
         <Stack.Screen name="advance/[id]" options={{ title: '立替の回収・精算' }} />
         <Stack.Screen name="import" options={{ title: '明細の取り込み（CSV）' }} />
+        <Stack.Screen name="sync" options={{ title: '別の端末と同期' }} />
         <Stack.Screen name="quick-add" options={{ title: 'クイック入力' }} />
         <Stack.Screen name="account/[id]" options={{ title: '口座' }} />
         <Stack.Screen name="payment-method/[id]" options={{ title: '支払い方法' }} />
