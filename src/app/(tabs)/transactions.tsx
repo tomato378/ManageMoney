@@ -7,9 +7,22 @@ import { PieChart } from 'react-native-gifted-charts';
 import { useData, useMonthTransactions } from '@/data/DataProvider';
 import { expenseByCategory, summarizeTransactions } from '@/lib/calc';
 import { addMonths, formatDate, formatMonth, monthOf } from '@/lib/date';
+import { isUnfilled } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Account, Category, Transaction } from '@/types';
-import { Amount, Card, CONTENT_MAX_WIDTH, Empty, Fab, Loading, Screen, SectionTitle } from '@/ui/components';
+import {
+  Amount,
+  Card,
+  Chip,
+  ChipRow,
+  CONTENT_MAX_WIDTH,
+  Empty,
+  Fab,
+  Loading,
+  Screen,
+  SectionTitle,
+  TextLink,
+} from '@/ui/components';
 import { TransactionRow } from '@/ui/rows';
 import { colors, spacing } from '@/ui/theme';
 
@@ -43,6 +56,7 @@ export default function TransactionsScreen() {
           categories={categories}
           accounts={accounts}
           trend={<MonthlyBars trend={trend} month={month} onSelect={setMonth} />}
+          unfilledTotal={transactions.filter(isUnfilledTx).length}
         />
       )}
 
@@ -124,22 +138,39 @@ function MonthDetail({
   categories,
   accounts,
   trend,
+  unfilledTotal,
 }: {
   txs: Transaction[];
   categories: Category[];
   accounts: Account[];
   trend: React.ReactNode;
+  /** すべての月の「あとで記入」の件数 */
+  unfilledTotal: number;
 }) {
+  const [source, setSource] = useState<Source>('all');
   const summary = summarizeTransactions(txs);
   const byCategory = expenseByCategory(txs);
   const pieData = byCategory.map((t) => {
     const category = categories.find((c) => c.id === t.categoryId);
     return { value: t.amount, color: category?.color ?? colors.subText, name: category?.name ?? '未分類' };
   });
-  const days = groupByDate(txs);
+  const filter = SOURCES.find((s) => s.value === source)!;
+  const days = groupByDate(txs.filter(filter.test));
 
   return (
     <Screen>
+      {unfilledTotal > 0 ? (
+        <Card>
+          <View style={styles.unfilledRow}>
+            <Text style={styles.unfilledText}>
+              「あとで記入」が {unfilledTotal}{' '}
+              件あります。明細から取り込んで、何に使ったか・何のお金かをまだ書いていない取引です。
+            </Text>
+            <TextLink title="記入する" onPress={() => router.push('/unfilled')} />
+          </View>
+        </Card>
+      ) : null}
+
       <Card>
         <View style={styles.summaryRow}>
           <View style={styles.summaryItem}>
@@ -186,7 +217,26 @@ function MonthDetail({
         </Card>
       ) : null}
 
-      {days.length === 0 ? <Empty message="この月の取引はありません" /> : null}
+      {txs.length > 0 ? (
+        <ChipRow>
+          {SOURCES.map((s) => {
+            const count = txs.filter(s.test).length;
+            return (
+              <Chip
+                key={s.value}
+                label={`${s.label} ${count}`}
+                selected={s.value === source}
+                onPress={() => setSource(s.value)}
+              />
+            );
+          })}
+        </ChipRow>
+      ) : null}
+      {days.length === 0 ? (
+        <Empty
+          message={source === 'all' ? 'この月の取引はありません' : `この月の「${filter.label}」の取引はありません`}
+        />
+      ) : null}
       {days.map(([date, items]) => (
         <Card key={date}>
           <Text style={styles.dateHeader}>{formatDate(date)}</Text>
@@ -198,6 +248,19 @@ function MonthDetail({
     </Screen>
   );
 }
+
+/** 「あとで記入」の取引（明細から取り込んで、何に使ったか・何のお金かをまだ書いていない） */
+const isUnfilledTx = (t: Transaction) => t.kind !== 'transfer' && isUnfilled(t.categoryId);
+
+type Source = 'all' | 'manual' | 'import' | 'unfilled';
+
+/** 一覧の絞り込み：自分で入力した記録・明細から取り込んだ記録・あとで記入 */
+const SOURCES: { value: Source; label: string; test: (t: Transaction) => boolean }[] = [
+  { value: 'all', label: 'すべて', test: () => true },
+  { value: 'manual', label: '自分で入力', test: (t) => !t.importKey && !t.auto },
+  { value: 'import', label: '明細から', test: (t) => !!t.importKey },
+  { value: 'unfilled', label: 'あとで記入', test: isUnfilledTx },
+];
 
 function groupByDate(txs: Transaction[]): [string, Transaction[]][] {
   const groups = new Map<string, Transaction[]>();
@@ -246,4 +309,6 @@ const styles = StyleSheet.create({
   barLabelSelected: { color: colors.text, fontWeight: '700' },
   trendNote: { fontSize: 12, color: colors.subText },
   dateHeader: { fontSize: 13, fontWeight: '600', color: colors.subText },
+  unfilledRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  unfilledText: { flex: 1, minWidth: 0, fontSize: 13, color: colors.text, lineHeight: 19 },
 });

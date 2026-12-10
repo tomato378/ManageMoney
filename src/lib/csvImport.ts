@@ -853,8 +853,8 @@ export function mergedTransfer(
 export interface RecordFix {
   tx: Transaction;
   row: StatementRow;
-  /** memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す */
-  action: 'memo' | 'move' | 'remove';
+  /** memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける */
+  action: 'memo' | 'move' | 'remove' | 'mark';
   patch: Partial<TransactionInput>;
 }
 
@@ -897,9 +897,17 @@ export function recordFixes(
     const memo = (tx.memo ?? '').trim();
     const fromOldImport = memo === row.description.trim();
     const next = rowMemo(row, account.type);
-    if (!next || next === memo || (memo !== '' && !fromOldImport)) continue;
-    const patch: Partial<TransactionInput> = { memo: next };
-    if (!tx.importKey) patch.importKey = importKeyOf(account.id, row);
+    const memoChange = !!next && next !== memo && (memo === '' || fromOldImport);
+    // 前の取り込みで入った記録（目印が無い）には、明細から取り込んだ印を付ける
+    const needsKey = fromOldImport && !tx.importKey;
+    if (!memoChange && !needsKey) continue;
+    const patch: Partial<TransactionInput> = memoChange ? { memo: next } : {};
+    if (needsKey) patch.importKey = importKeyOf(account.id, row);
+    if (!memoChange) {
+      used.add(tx.id);
+      fixes.push({ tx, row, action: 'mark', patch });
+      continue;
+    }
     if (tx.kind === 'expense' && (tx.categoryId === UNKNOWN_CATEGORY_ID || tx.categoryId === null)) {
       const guessed = guessCategoryId(rowText(row, account.type), ctx.categories);
       if (guessed) patch.categoryId = guessed;

@@ -10,6 +10,7 @@ import {
   statementTotal,
   findDuplicate,
   latestBalance,
+  importKeyOf,
   matchStatement,
   unmatchedRecords,
   parseCsv,
@@ -720,6 +721,31 @@ describe('明細CSVの形式メモのとおり', () => {
     data = saveTransaction(data, null, first);
     const matched = matchStatement(rows, 'smbc', data.transactions);
     expect([...matched.keys()]).toEqual([rows[0].line]);
+  });
+
+  it('前の取り込みで入った記録には「明細から」の印を付ける。手で入れた記録には付けない', () => {
+    const rows = read(
+      '年月日,お引出し,お預入れ,お取り扱い内容,残高\n2026/10/2,330,,カード手数料,61890\n2026/10/3,500,,ｺﾝﾋﾞﾆ,61390',
+      smbc,
+    );
+    let data = seedData();
+    const base = { toAccountId: null, paymentMethodId: null, accountId: 'smbc', kind: 'expense' as const };
+    // 前の取り込み（メモが明細の内容のまま、目印なし）
+    data = saveTransaction(data, null, {
+      ...base,
+      amount: 330,
+      categoryId: 'fee',
+      date: '2026-10-02',
+      memo: 'カード手数料',
+    });
+    // 手で入れた記録（メモなし）
+    data = saveTransaction(data, null, { ...base, amount: 500, categoryId: 'food', date: '2026-10-03', memo: '' });
+    const matched = matchStatement(rows, 'smbc', data.transactions);
+    const fixes = recordFixes(rows, smbc, matched, data.transactions, c);
+    expect(fixes.map((f) => [f.action, f.patch])).toEqual([
+      ['mark', { importKey: importKeyOf('smbc', rows[0]) }],
+      ['memo', { memo: 'コンビニ' }],
+    ]);
   });
 
   it('ほかの口座の明細から入った記録（まとめた資金移動など）には、目印が違っても当てる', () => {

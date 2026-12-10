@@ -200,6 +200,7 @@ export default function ImportScreen() {
   const memoFixes = fixes.filter((f) => f.action === 'memo').length;
   const movedFixes = fixes.filter((f) => f.action === 'move').length;
   const removedFixes = fixes.filter((f) => f.action === 'remove').length;
+  const markFixes = fixes.filter((f) => f.action === 'mark').length;
   const unfilledCount = created.filter((c) => c.input.kind !== 'transfer' && isUnfilled(c.input.categoryId)).length;
   const extra = account ? unmatchedRecords(statement, account.id, transactions, matched) : [];
   const sum = (list: Candidate[]) => list.reduce((total, c) => total + c.row.amount, 0);
@@ -251,9 +252,12 @@ export default function ImportScreen() {
       created.length > 0 || fixOptions.length === 0
         ? `${created.length} 件を取り込みました${fixOptions.length > 0 ? `（記録 ${fixOptions.length} 件を直しました）` : ''}`
         : `記録 ${fixOptions.length} 件を直しました`,
-      willSetBalance
-        ? `${account.name}の残高を ${short(csvBalance!.date)} 時点の ${formatYen(csvBalance!.balance)} に合わせました。`
-        : `${account.name}の残高が実際と合っているか、ホームの「やること」で確認してください。`,
+      (unfilledCount > 0
+        ? `「あとで記入」の ${unfilledCount} 件は、ホームの「やること」か収支タブの「記入する」から記入できます。`
+        : '') +
+        (willSetBalance
+          ? `${account.name}の残高を ${short(csvBalance!.date)} 時点の ${formatYen(csvBalance!.balance)} に合わせました。`
+          : `${account.name}の残高が実際と合っているか、ホームの「やること」で確認してください。`),
     );
     if (router.canGoBack()) router.back();
     else router.replace('/');
@@ -488,6 +492,9 @@ export default function ImportScreen() {
                   ? `・${memoFixes} 件のメモを読みやすく直す（相手・店名を足す。「不明」は店名からカテゴリを選び、わからなければ「あとで記入」にする）`
                   : null,
                 movedFixes > 0 ? `・カードで払った ${movedFixes} 件を、そのカードの支出に移す` : null,
+                markFixes > 0
+                  ? `・${markFixes} 件に「明細から」の印を付ける（一覧で自分で入力した記録と見分けられます）`
+                  : null,
                 removedFixes > 0
                   ? `・カード払い・ポイント・チャージの分として入った ${removedFixes} 件を消す（カード払い・ポイントは${account.name}の残高を動かさず、チャージは資金移動で入力するので、消すと残高の計算が正しくなります）`
                   : null,

@@ -40,6 +40,7 @@ export function TransactionRow({
     tx.memo || null,
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
     tx.auto ? '自動' : null,
+    tx.importKey ? '明細から' : null,
     recordOnly.length > 0
       ? tx.kind === 'transfer' && recordOnly.length === 1
         ? `${accountName(recordOnly[0])}は記録のみ`
