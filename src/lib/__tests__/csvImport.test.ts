@@ -11,6 +11,9 @@ import {
   parseDateCell,
   parseMoneyCell,
   readStatement,
+  recordFixes,
+  rowMemo,
+  skipReason,
   suggestTransaction,
 } from '../csvImport';
 import { DEFAULT_CATEGORIES } from '../defaults';
@@ -307,5 +310,126 @@ describe('importTransactions', () => {
       balanceCheckedAt: '2026-12-01',
       balanceCheckRequested: true,
     });
+  });
+});
+
+describe('PayPay の取引履歴', () => {
+  const paypay: Account = { id: 'paypay', name: 'PayPay', type: 'other', balance: 0, sortOrder: 3, archived: false };
+  const sbi: Account = { id: 'sbi', name: 'SBI新生銀行', type: 'bank', balance: 0, sortOrder: 4, archived: false };
+  const accounts = [cash, bank, sbi, paypay];
+  const ppCtx = { accounts, categories: DEFAULT_CATEGORIES };
+  const csv = [
+    '\uFEFF取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号',
+    '2026/12/09 21:01:14,-,400,-,-,-,JP,受け取った金額,山田花子,PayPay残高,-,-,0001',
+    '2026/12/09 16:03:35,870,-,-,-,-,-,送った金額,山田花子,PayPay残高,-,-,0002',
+    '2026/12/09 13:01:34,-,"20,000",-,-,-,-,チャージ,PayPay,ＳＢＩ新生銀行 *****59,-,-,0003',
+    '2026/12/08 12:00:00,580,-,-,-,-,-,支払い,セブン-イレブン - 横浜店,PayPay残高,-,-,0004',
+    '2026/12/07 12:00:00,1200,-,-,-,-,-,支払い,ファミリーマート - 都筑店,クレジット VISA 1234,-,-,0005',
+    '2026/12/06 12:00:00,100,-,-,-,-,-,投資,PayPayポイント運用,PayPayポイント,-,-,0006',
+    '2026/12/05 12:00:00,-,30,-,-,-,JP,ポイント、残高の獲得,マクドナルド,PayPayポイント,-,-,0007',
+  ].join('\n');
+  const parsed = parseCsv(csv);
+  const mapping = detectColumns(parsed);
+  const rows = readStatement(parsed, mapping, 'other');
+
+  it('内容・相手・取引方法の列を見分ける', () => {
+    expect(mapping).toMatchObject({ date: 0, withdrawal: 1, deposit: 2, description: 7, counterparty: 8, method: 9 });
+    expect(rows).toHaveLength(7);
+  });
+
+  it('メモは「送った：相手」、支払いは店名だけ', () => {
+    expect(rows.map(rowMemo).slice(0, 4)).toEqual([
+      '受け取った：山田花子',
+      '送った：山田花子',
+      'チャージ：PayPay',
+      'セブン-イレブン - 横浜店',
+    ]);
+    expect(rowMemo({ description: 'カード利用', counterparty: '' })).toBe('カード利用');
+  });
+
+  it('店名からカテゴリを選び、送金はわからなければ「不明」', () => {
+    expect(suggestTransaction(rows[3], paypay, ppCtx)).toMatchObject({ kind: 'expense', categoryId: 'food' });
+    expect(suggestTransaction(rows[1], paypay, ppCtx)).toMatchObject({
+      kind: 'expense',
+      categoryId: 'unknown',
+      memo: '送った：山田花子',
+    });
+    expect(suggestTransaction(rows[0], paypay, ppCtx)).toMatchObject({ kind: 'income', accountId: 'paypay' });
+  });
+
+  it('チャージは、取引方法の銀行からの資金移動', () => {
+    expect(suggestTransaction(rows[2], paypay, ppCtx)).toMatchObject({
+      kind: 'transfer',
+      accountId: 'sbi',
+      toAccountId: 'paypay',
+      amount: 20000,
+    });
+  });
+
+  it('カードで払った分とポイントの分は、PayPay の残高が動かないので外す', () => {
+    expect(rows.map((r) => skipReason(r, paypay))).toEqual([null, null, null, null, 'card', 'point', 'point']);
+    // カードがあれば、そのカードの支出の案にする
+    const pm = {
+      id: 'pm',
+      name: 'PayPayカード',
+      kind: 'credit' as const,
+      brand: null,
+      accountId: 'card',
+      cardLast4: '1234',
+      sortOrder: 0,
+      archived: false,
+    };
+    const withCard = {
+      ...ppCtx,
+      accounts: [...accounts, card, { ...card, id: 'card2', name: '別のカード' }],
+      paymentMethods: [pm],
+    };
+    expect(suggestTransaction(rows[4], paypay, withCard)).toMatchObject({ kind: 'expense', accountId: 'card' });
+    // 銀行・カードの明細には取引方法の列が無いので、今までどおり
+    expect(
+      read('日付,摘要,お引出し,お預入れ,残高\n2026/12/01,ｺﾝﾋﾞﾆ,800,,1000', bank).map((r) => skipReason(r, bank)),
+    ).toEqual([null]);
+  });
+
+  it('前の取り込みで内容だけになったメモを直し、カード払い・ポイントの記録は消す（手で入れた記録は変えない）', () => {
+    let data = saveAccount(saveAccount(seedData(), paypay), sbi);
+    const old = (row: (typeof rows)[number], memo = row.description) =>
+      ({
+        kind: row.direction === 'out' ? 'expense' : 'income',
+        amount: row.amount,
+        categoryId: row.direction === 'out' ? 'unknown' : 'other-income',
+        accountId: 'paypay',
+        toAccountId: null,
+        paymentMethodId: null,
+        date: row.date,
+        memo,
+      }) as const;
+    data = saveTransaction(data, null, old(rows[1]));
+    data = saveTransaction(data, null, old(rows[3]));
+    data = saveTransaction(data, null, old(rows[4]));
+    data = saveTransaction(data, null, old(rows[5]));
+    data = saveTransaction(data, null, old(rows[0], 'お昼代の返し'));
+    const paypayBalance = data.accounts.find((a) => a.id === 'paypay')!.balance;
+    const ctxNow = { ...ppCtx, accounts: data.accounts, categories: data.categories };
+    const matched = matchStatement(rows, 'paypay', data.transactions);
+    const fixes = recordFixes(rows, paypay, matched, ctxNow);
+    expect(fixes.map((f) => [f.tx.memo, f.action, f.patch])).toEqual([
+      ['送った金額', 'memo', { memo: '送った：山田花子' }],
+      ['支払い', 'memo', { memo: 'セブン-イレブン - 横浜店', categoryId: 'food' }],
+      ['支払い', 'remove', {}],
+      ['投資', 'remove', {}],
+    ]);
+
+    data = importTransactions(data, 'paypay', [], {
+      balance: null,
+      fixes: fixes.map((f) => ({ id: f.tx.id, patch: f.action === 'remove' ? null : f.patch })),
+    });
+    expect(data.transactions.map((t) => t.memo).sort()).toEqual([
+      'お昼代の返し',
+      'セブン-イレブン - 横浜店',
+      '送った：山田花子',
+    ]);
+    // メモを直しても残高は変わらず、間違って引いていたカード払い・ポイントの分は戻る
+    expect(data.accounts.find((a) => a.id === 'paypay')!.balance).toBe(paypayBalance + 1200 + 100);
   });
 });

@@ -13,9 +13,13 @@ import {
   matchStatement,
   parseCsv,
   readStatement,
+  recordFixes,
+  rowMemo,
+  skipReason,
   suggestTransaction,
   unmatchedRecords,
   type ColumnMapping,
+  type SkipReason,
   type StatementRow,
 } from '@/lib/csvImport';
 import { formatDate } from '@/lib/date';
@@ -36,6 +40,10 @@ interface Candidate {
   input: TransactionInput;
   include: boolean;
   duplicate: boolean;
+  /** 取り込む口座の残高が動かない行（カード払い・ポイント）。最初は外す */
+  skip: SkipReason | null;
+  /** この行の取引を記録する口座（カード払いなら、そのカード） */
+  own: Account;
 }
 
 const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
@@ -47,7 +55,7 @@ const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice
 export default function ImportScreen() {
   const params = useLocalSearchParams<{ accountId?: string }>();
   const data = useData();
-  const { accounts, categories, transactions } = data;
+  const { accounts, categories, transactions, paymentMethods } = data;
   const targets = accounts.filter((a) => a.type === 'bank' || a.type === 'credit' || a.type === 'other');
   const [accountId, setAccountId] = useState<string | null>(targets.find((a) => a.id === params.accountId)?.id ?? null);
   const account = targets.find((a) => a.id === accountId) ?? null;
@@ -60,6 +68,7 @@ export default function ImportScreen() {
   const [useCsvBalance, setUseCsvBalance] = useState(true);
   const [recordDiff, setRecordDiff] = useState(false);
   const [showUnmatched, setShowUnmatched] = useState(false);
+  const [applyFixes, setApplyFixes] = useState(true);
 
   async function load(file: File) {
     try {
@@ -94,22 +103,30 @@ export default function ImportScreen() {
 
   // アプリの記録と突き合わせ（同じ金額・向き、日付は ±3 日まで。1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
   const matched = account ? matchStatement(statement, account.id, transactions) : new Map();
+  const ctx = { accounts, categories, paymentMethods };
   const candidates: Candidate[] = account
     ? statement.map((row) => {
         const duplicate = matched.has(row.line);
+        const skip = skipReason(row, account);
         const edit = edits[row.line];
-        return {
-          row,
-          input: edit?.input ?? suggestTransaction(row, account, { accounts, categories }),
-          include: edit?.include ?? !duplicate,
-          duplicate,
-        };
+        const input = edit?.input ?? suggestTransaction(row, account, ctx);
+        const own = skip === 'card' ? (accounts.find((a) => a.id === input.accountId) ?? account) : account;
+        return { row, input, include: edit?.include ?? (!duplicate && !skip), duplicate, skip, own };
       })
     : [];
   const selected = candidates.filter((c) => c.include);
   // 記録が足りていない分（アプリに無い行）と、明細に無いアプリの記録
-  const missingOut = candidates.filter((c) => !c.duplicate && c.row.direction === 'out');
-  const missingIn = candidates.filter((c) => !c.duplicate && c.row.direction === 'in');
+  const missingOut = candidates.filter((c) => !c.duplicate && !c.skip && c.row.direction === 'out');
+  const missingIn = candidates.filter((c) => !c.duplicate && !c.skip && c.row.direction === 'in');
+  const skipped = candidates.filter((c) => c.skip && !c.duplicate);
+  // 前の取り込みで足りなかった記録を直す（相手・店名をメモに足す、カード払い・ポイントの記録を移す・消す）
+  const fixes = account ? recordFixes(statement, account, matched, ctx) : [];
+  const fixOptions = applyFixes
+    ? fixes.map((f) => ({ id: f.tx.id, patch: f.action === 'remove' ? null : f.patch }))
+    : [];
+  const memoFixes = fixes.filter((f) => f.action === 'memo').length;
+  const movedFixes = fixes.filter((f) => f.action === 'move').length;
+  const removedFixes = fixes.filter((f) => f.action === 'remove').length;
   const unknownCount = selected.filter(
     (c) => c.input.kind === 'expense' && c.input.categoryId === UNKNOWN_CATEGORY_ID,
   ).length;
@@ -136,7 +153,7 @@ export default function ImportScreen() {
       appData,
       account.id,
       selected.map((c) => c.input),
-      { balance: null },
+      { balance: null, fixes: fixOptions },
     );
     balanceDiff = csvBalance!.balance - state.expectedBalanceAt(simulated, account.id, csvBalance!.date, null);
   }
@@ -146,18 +163,23 @@ export default function ImportScreen() {
     setEdits((prev) => ({ ...prev, [line]: { ...prev[line], ...patch } }));
   }
 
+  const canRun = selected.length > 0 || willSetBalance || fixOptions.length > 0;
+
   function run() {
-    if (!account || (selected.length === 0 && !willSetBalance)) return;
+    if (!account || !canRun) return;
     importTransactions(
       account.id,
       selected.map((c) => c.input),
       {
         balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
         recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
+        fixes: fixOptions,
       },
     );
     notify(
-      `${selected.length} 件を取り込みました`,
+      selected.length > 0 || fixOptions.length === 0
+        ? `${selected.length} 件を取り込みました${fixOptions.length > 0 ? `（記録 ${fixOptions.length} 件を直しました）` : ''}`
+        : `記録 ${fixOptions.length} 件を直しました`,
       willSetBalance
         ? `${account.name}の残高を ${short(csvBalance!.date)} 時点の ${formatYen(csvBalance!.balance)} に合わせました。`
         : `${account.name}の残高が実際と合っているか、ホームの「やること」で確認してください。`,
@@ -225,6 +247,13 @@ export default function ImportScreen() {
             value={mapping.description}
             onChange={(description) => changeMapping({ description })}
           />
+          <ColumnChooser
+            label="相手・店名（任意）"
+            labels={labels}
+            value={mapping.counterparty}
+            optional
+            onChange={(counterparty) => changeMapping({ counterparty })}
+          />
           <Segmented
             options={[
               { value: 'one', label: '金額が 1 列' },
@@ -267,6 +296,13 @@ export default function ImportScreen() {
             optional
             onChange={(balance) => changeMapping({ balance })}
           />
+          <ColumnChooser
+            label="取引方法（任意。カード払い・ポイントを見分ける）"
+            labels={labels}
+            value={mapping.method}
+            optional
+            onChange={(method) => changeMapping({ method })}
+          />
         </Card>
       ) : null}
 
@@ -290,6 +326,52 @@ export default function ImportScreen() {
               下の一覧で、何に使ったかを選んでください（「変更」）。店名からわかるものはカテゴリを選んであり、わからないものは「不明」になっています。わからなければ「不明」のままで大丈夫です。
               {unknownCount > 0 ? `今「不明」は ${unknownCount} 件です。` : ''}
             </Text>
+          ) : null}
+          {skipped.length > 0 ? (
+            <Text style={styles.hint}>
+              {[
+                skipped.some((c) => c.skip === 'card')
+                  ? `カードで払った ${skipped.filter((c) => c.skip === 'card').length} 件`
+                  : null,
+                skipped.some((c) => c.skip === 'point')
+                  ? `ポイントの ${skipped.filter((c) => c.skip === 'point').length} 件`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join('・')}
+              は、{account.name}
+              のお金の残高が動かないので最初から外しています。
+              {skipped.some((c) => c.skip === 'card')
+                ? skipped.some((c) => c.skip === 'card' && c.own.id !== account.id)
+                  ? 'カードの分は、カードの明細を取り込むか、下の一覧で「取り込む」を押すとカードの支出として記録します。'
+                  : 'カードの分を記録するときは、資産タブでそのクレジットカードを追加してから取り込み直すか、カードの明細を取り込んでください。'
+                : ''}
+            </Text>
+          ) : null}
+          {fixes.length > 0 ? (
+            <View style={styles.extra}>
+              <ChipRow>
+                <Chip
+                  label={`前に取り込んだ記録 ${fixes.length} 件を直す`}
+                  selected={applyFixes}
+                  onPress={() => setApplyFixes(!applyFixes)}
+                />
+              </ChipRow>
+              {[
+                memoFixes > 0 ? `・${memoFixes} 件のメモに相手・店名を足す（「不明」は店名からカテゴリも選ぶ）` : null,
+                movedFixes > 0 ? `・カードで払った ${movedFixes} 件を、そのカードの支出に移す` : null,
+                removedFixes > 0
+                  ? `・カードで払った分・ポイントの分 ${removedFixes} 件を消す（${account.name}の残高を動かさないので、消すと残高の計算が正しくなります）`
+                  : null,
+              ]
+                .filter(Boolean)
+                .map((line) => (
+                  <Text key={line} style={styles.extraRow}>
+                    {line}
+                  </Text>
+                ))}
+              <Text style={styles.hint}>この明細の内容で直します。手で入れた記録は変えません。</Text>
+            </View>
           ) : null}
           {extra.length > 0 ? (
             <View style={styles.extra}>
@@ -332,7 +414,7 @@ export default function ImportScreen() {
             <CandidateRow
               key={c.row.line}
               candidate={c}
-              account={account}
+              account={c.own}
               expanded={expanded === c.row.line}
               onToggle={() => edit(c.row.line, { include: !c.include })}
               onExpand={() => setExpanded(expanded === c.row.line ? null : c.row.line)}
@@ -382,9 +464,17 @@ export default function ImportScreen() {
             </Text>
           )}
           <Button
-            title={selected.length === 0 && willSetBalance ? '残高だけ合わせる' : `${selected.length} 件を取り込む`}
+            title={
+              selected.length > 0
+                ? `${selected.length} 件を取り込む`
+                : fixOptions.length > 0
+                  ? '記録を直す'
+                  : willSetBalance
+                    ? '残高だけ合わせる'
+                    : '0 件を取り込む'
+            }
             onPress={run}
-            disabled={selected.length === 0 && !willSetBalance}
+            disabled={!canRun}
           />
         </Card>
       ) : null}
@@ -433,13 +523,14 @@ function CandidateRow({
   onChange: (input: TransactionInput) => void;
 }) {
   const { accounts, categories } = useData();
-  const { row, input, include, duplicate } = candidate;
+  const { row, input, include, duplicate, skip } = candidate;
   const other = input.kind === 'transfer' ? (row.direction === 'out' ? input.toAccountId : input.accountId) : null;
   const otherName = accounts.find((a) => a.id === other)?.name;
   const plan =
     input.kind === 'transfer'
       ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}`
-      : `${input.kind === 'expense' ? '支出' : '収入'}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
+      : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
+  const skipLabel = skip === 'card' ? 'カード払い・' : skip === 'point' ? 'ポイント・' : '';
   const kinds: TransactionKind[] = row.direction === 'out' ? ['expense', 'transfer'] : ['income', 'transfer'];
   const others = accounts.filter((a) => a.id !== account.id);
 
@@ -466,7 +557,7 @@ function CandidateRow({
       <View style={styles.rowMain}>
         <Text style={styles.date}>{short(row.date)}</Text>
         <Text style={styles.description} numberOfLines={1}>
-          {row.description || '（内容なし）'}
+          {rowMemo(row) || '（内容なし）'}
         </Text>
         <Text style={[styles.amount, { color: row.direction === 'out' ? colors.expense : colors.income }]}>
           {row.direction === 'out' ? '−' : '＋'}
@@ -476,6 +567,7 @@ function CandidateRow({
       <View style={styles.rowMain}>
         <Text style={styles.plan} numberOfLines={1}>
           {duplicate ? '登録済み・' : ''}
+          {skipLabel}
           {include ? plan : '取り込まない'}
         </Text>
         <TextLink title={include ? '外す' : '取り込む'} onPress={onToggle} />

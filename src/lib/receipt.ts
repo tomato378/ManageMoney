@@ -449,6 +449,9 @@ const CATEGORY_RULES: { categoryId: string; keywords: string[] }[] = [
       'コスモ石油',
       '駐車',
       'パーキング',
+      'HELLOCYCLING',
+      'シェアサイクル',
+      'バイクシェア',
     ],
   },
   {
@@ -477,7 +480,19 @@ const CATEGORY_RULES: { categoryId: string; keywords: string[] }[] = [
   { categoryId: 'clothes', keywords: ['ユニクロ', 'UNIQLO', 'GU', 'しまむら', 'ZARA', 'H&M', 'ABC-MART'] },
   {
     categoryId: 'hobby',
-    keywords: ['書店', 'ブックオフ', 'BOOKOFF', 'TSUTAYA', '映画', 'シネマ', 'ゲーム', 'カラオケ', 'アニメイト'],
+    keywords: [
+      '書店',
+      'ブックオフ',
+      'BOOKOFF',
+      'TSUTAYA',
+      '映画',
+      'シネマ',
+      'ゲーム',
+      'カラオケ',
+      'アニメイト',
+      'ダーツ',
+      'ボウリング',
+    ],
   },
   {
     categoryId: 'food',

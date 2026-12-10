@@ -296,6 +296,8 @@ export interface ImportOptions {
   balance: { amount: number; date: string } | null;
   /** CSV の残高と記録の差額を、記録していない支出・収入として残す（カテゴリ） */
   recordDiff?: { categoryId: string | null } | null;
+  /** 登録済みの記録を直す（patch）・消す（null）。前の取り込みでメモが足りなかった記録など */
+  fixes?: { id: string; patch: Partial<TransactionInput> | null }[];
 }
 
 /**
@@ -310,6 +312,16 @@ export function importTransactions(
   now = Date.now(),
 ): AppData {
   let next = data;
+  for (const fix of options.fixes ?? []) {
+    const before = next.transactions.find((t) => t.id === fix.id);
+    if (!before) continue;
+    if (fix.patch === null) {
+      next = deleteTransaction(next, before);
+    } else {
+      const { id: _id, createdAt: _createdAt, ...input } = before;
+      next = saveTransaction(next, before, { ...input, ...fix.patch });
+    }
+  }
   inputs.forEach((input, i) => {
     next = saveTransaction(next, null, input, now + i);
   });
