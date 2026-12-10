@@ -9,6 +9,8 @@ import {
   columnLabels,
   decodeCsv,
   detectColumns,
+  detectFormat,
+  guessAccount,
   latestBalance,
   matchStatement,
   parseCsv,
@@ -72,6 +74,7 @@ export default function ImportScreen() {
   const [recordDiff, setRecordDiff] = useState(false);
   const [showUnmatched, setShowUnmatched] = useState(false);
   const [applyFixes, setApplyFixes] = useState(true);
+  const [showColumns, setShowColumns] = useState(false);
 
   async function load(file: File) {
     try {
@@ -80,11 +83,17 @@ export default function ImportScreen() {
         notify('CSV を読み込めませんでした', '中身が空か、CSV ではないファイルです。');
         return;
       }
+      const detected = detectColumns(parsed);
       setFileName(file.name);
       setRows(parsed);
-      setMapping(detectColumns(parsed));
+      setMapping(detected);
       setEdits({});
       setExpanded(null);
+      setShowColumns(false);
+      // 口座をまだ選んでいなければ、CSV の形式に合う口座を選ぶ
+      const detectedFormat = detectFormat(parsed, detected);
+      const guessed = detectedFormat ? guessAccount(detectedFormat, targets) : null;
+      if (!accountId && guessed) setAccountId(guessed.id);
     } catch {
       notify('CSV を読み込めませんでした', '銀行・カード会社の Web 明細からダウンロードした CSV を選んでください。');
     }
@@ -103,6 +112,10 @@ export default function ImportScreen() {
   }
 
   const statement = mapping && account ? readStatement(rows, mapping, account.type) : [];
+  const format = mapping ? detectFormat(rows, mapping) : null;
+  // 選んだ口座と CSV の形式が合わなそうなとき、合う口座
+  const suggestedAccount = format && account ? guessAccount(format, targets) : null;
+  const otherAccount = suggestedAccount && suggestedAccount.id !== account?.id ? suggestedAccount : null;
 
   // アプリの記録と突き合わせ（同じ金額・向き、日付は ±3 日まで。1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
   const matched = account ? matchStatement(statement, account.id, transactions) : new Map();
@@ -228,13 +241,40 @@ export default function ImportScreen() {
             if (file) load(file);
           }}
         />
+        {mapping ? (
+          <View style={styles.rowMain}>
+            <Text style={[styles.hint, styles.flex]}>
+              {format ? `「${format.name}」として読み取りました。` : '見出しから列を読み取りました。'}
+            </Text>
+            <TextLink
+              title={showColumns ? '列の設定を閉じる' : '読み取りがおかしいとき'}
+              onPress={() => setShowColumns(!showColumns)}
+            />
+          </View>
+        ) : null}
+        {otherAccount ? (
+          <View style={styles.extra}>
+            <Text style={styles.warn}>
+              この CSV は{format!.name}のようです。取り込む口座は「{otherAccount.name}」ではありませんか？
+            </Text>
+            <ChipRow>
+              <Chip
+                label={`${otherAccount.name}に取り込む`}
+                selected={false}
+                onPress={() => chooseAccount(otherAccount.id)}
+              />
+            </ChipRow>
+          </View>
+        ) : null}
       </Card>
 
-      {mapping ? (
+      {mapping && (showColumns || (account && statement.length === 0)) ? (
         <Card>
           <SectionTitle title="列の確認" />
           <Text style={styles.hint}>
-            見出しから自動で選んでいます。明細の日付や金額がおかしいときは、ここで列を選び直してください。
+            {statement.length === 0
+              ? 'この CSV の形式は、まだ自動で読み取れません。日付と金額の列を選んでください。'
+              : '見出しから自動で選んでいます。明細の日付や金額がおかしいときは、ここで列を選び直してください。'}
           </Text>
           <ColumnChooser
             label="日付"
@@ -630,6 +670,7 @@ function CandidateRow({
 
 const styles = StyleSheet.create({
   hint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
+  warn: { fontSize: 13, color: colors.expense, lineHeight: 19 },
   summary: { fontSize: 14, fontWeight: '600', color: colors.text },
   flex: { flex: 1, minWidth: 0 },
   extra: { gap: spacing.xs },

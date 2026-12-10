@@ -3,6 +3,8 @@ import type { Account } from '@/types';
 import {
   decodeCsv,
   detectColumns,
+  detectFormat,
+  guessAccount,
   findDuplicate,
   latestBalance,
   matchStatement,
@@ -451,5 +453,86 @@ describe('あとで記入', () => {
     data = saveTransaction(data, null, { ...base, kind: 'expense', amount: 100, categoryId: 'food' });
     const task = buildTasks(data, '2026-12-10').find((t) => t.kind === 'fill');
     expect(task).toMatchObject({ title: '「あとで記入」の取引が 2 件あります', href: '/unfilled' });
+  });
+});
+
+describe('銀行・電子マネーごとの形式', () => {
+  const paypayBank: Account = {
+    id: 'ppb',
+    name: 'paypay銀行',
+    type: 'bank',
+    balance: 0,
+    sortOrder: 5,
+    archived: false,
+  };
+  const shinsei: Account = { id: 'sbi', name: 'SBI新生銀行', type: 'bank', balance: 0, sortOrder: 4, archived: false };
+  const paypay: Account = { id: 'pp', name: 'paypay', type: 'other', balance: 0, sortOrder: 6, archived: false };
+  const accounts = [cash, bank, card, shinsei, paypayBank, paypay];
+  const load = (text: string, account: Account) => {
+    const rows = parseCsv(text);
+    const mapping = detectColumns(rows);
+    const format = detectFormat(rows, mapping);
+    return {
+      format: format?.id,
+      account: format ? guessAccount(format, accounts)?.id : undefined,
+      rows: readStatement(rows, mapping, account.type).map((r) => [r.date, r.direction, r.amount, r.description]),
+    };
+  };
+
+  it('三井住友銀行', () => {
+    const csv =
+      '年月日,お引出し,お預入れ,お取り扱い内容,残高,メモ,ラベル\n2026/12/01,800,,ｶ-ﾄﾞ,99200,,\n2026/12/02,,1000,ﾌﾘｺﾐ ﾔﾏﾀﾞ,100200,,';
+    expect(load(csv, bank)).toEqual({
+      format: 'smbc',
+      account: 'bank',
+      rows: [
+        ['2026-12-01', 'out', 800, 'ｶ-ﾄﾞ'],
+        ['2026-12-02', 'in', 1000, 'ﾌﾘｺﾐ ﾔﾏﾀﾞ'],
+      ],
+    });
+  });
+
+  it('SBI新生銀行（お支払金額・お預り金額）', () => {
+    const csv =
+      '取引日,照会番号,摘要,お支払金額,お預り金額,残高\n2026/12/01,1,振込 ﾔﾏﾀﾞ,800,,99200\n2026/12/02,2,利息,,1,99201';
+    expect(load(csv, shinsei)).toEqual({
+      format: 'shinsei',
+      account: 'sbi',
+      rows: [
+        ['2026-12-01', 'out', 800, '振込 ﾔﾏﾀﾞ'],
+        ['2026-12-02', 'in', 1, '利息'],
+      ],
+    });
+  });
+
+  it('PayPay銀行（日付が年・月・日の列に分かれている）', () => {
+    const csv =
+      '操作日(年),操作日(月),操作日(日),操作時刻(時),操作時刻(分),操作時刻(秒),取引順番号,摘要,お支払金額,お預り金額,残高,メモ\n' +
+      '2026,12,01,10,00,00,1,Vデビット ｾﾌﾞﾝ,800,,99200,\n2026,12,02,10,00,00,2,振込 ﾔﾏﾀﾞ,,1000,100200,';
+    expect(load(csv, paypayBank)).toEqual({
+      format: 'paypay-bank',
+      account: 'ppb',
+      rows: [
+        ['2026-12-01', 'out', 800, 'Vデビット ｾﾌﾞﾝ'],
+        ['2026-12-02', 'in', 1000, '振込 ﾔﾏﾀﾞ'],
+      ],
+    });
+  });
+
+  it('PayPay の取引履歴は PayPay の口座（PayPay銀行ではない）', () => {
+    const csv =
+      '取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号\n' +
+      '2026/12/09 16:03:35,870,-,-,-,-,-,送った金額,山田花子,PayPay残高,-,-,0002';
+    expect(load(csv, paypay)).toMatchObject({ format: 'paypay', account: 'pp' });
+  });
+
+  it('カードの利用明細は、カードが 1 枚ならそのカード', () => {
+    const csv =
+      '利用日,利用店名・商品名,利用者,支払区分,利用金額,手数料,支払総額\n2026/12/01,セブン-イレブン,本人,1回,800,0,800';
+    expect(load(csv, card)).toEqual({
+      format: 'card',
+      account: 'card',
+      rows: [['2026-12-01', 'out', 800, 'セブン-イレブン']],
+    });
   });
 });

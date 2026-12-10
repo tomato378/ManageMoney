@@ -1,4 +1,4 @@
-import type { Account, Category, PaymentMethod, Transaction, TransactionInput } from '@/types';
+import type { Account, AccountType, Category, PaymentMethod, Transaction, TransactionInput } from '@/types';
 import { UNFILLED_CATEGORY_ID, UNFILLED_INCOME_CATEGORY_ID, UNKNOWN_CATEGORY_ID } from './defaults';
 import { guessCategoryId } from './receipt';
 
@@ -124,6 +124,8 @@ export interface ColumnMapping {
   counterparty: number | null;
   /** 取引方法（任意。PayPay の「PayPay残高」「クレジット VISA」「PayPayポイント」など） */
   method: number | null;
+  /** 日付が年・月・日の 3 つの列に分かれているとき（PayPay銀行など） */
+  dateParts?: [number, number, number] | null;
 }
 
 const DATE_HEADERS = [/利用日/, /取引日/, /取扱日/, /年月日/, /日付/, /^日$/];
@@ -133,7 +135,7 @@ const DESCRIPTION_HEADERS = [
 ];
 const AMOUNT_HEADERS = [/利用金額|ご利用金額/, /入出金|^金額|金額\(円\)|金額（円）|^金額/];
 const WITHDRAWAL_HEADERS = /出金|引出|引き出し|お支払金額|支払金額/;
-const DEPOSIT_HEADERS = /入金|預入|預け入れ|お預かり/;
+const DEPOSIT_HEADERS = /入金|預入|預け入れ|お預かり|お預り|預り/;
 const BALANCE_HEADERS = /残高/;
 const COUNTERPARTY_HEADERS = [/取引先|相手|送金先|振込先|振込元|依頼人/];
 const METHOD_HEADERS = [/取引方法|支払方法|支払い方法|お支払方法|お支払い方法/];
@@ -150,7 +152,12 @@ export function detectColumns(rows: string[][]): ColumnMapping {
   // 見出し：最初の 10 行で、日付らしい見出しと金額らしい見出しがある行
   for (let r = 0; r < Math.min(rows.length, 10); r++) {
     const cells = rows[r].map(halfWidth);
-    const date = findHeader(cells, DATE_HEADERS, /支払日|引落日/);
+    let date = findHeader(cells, DATE_HEADERS, /支払日|引落日/);
+    // 「操作日(年)」「操作日(月)」「操作日(日)」のように分かれた日付
+    const part = (unit: string) => cells.findIndex((c) => new RegExp(`日[(（]${unit}[)）]$`).test(c));
+    const parts = [part('年'), part('月'), part('日')] as [number, number, number];
+    const dateParts = date === null && parts.every((i) => i >= 0) ? parts : null;
+    if (dateParts) date = dateParts[0];
     if (date === null) continue;
     const withdrawalIndex = cells.findIndex((c) => WITHDRAWAL_HEADERS.test(c) && !/入出金/.test(c));
     const depositIndex = cells.findIndex((c) => DEPOSIT_HEADERS.test(c) && !/入出金/.test(c));
@@ -171,6 +178,7 @@ export function detectColumns(rows: string[][]): ColumnMapping {
       balance: balance >= 0 ? balance : null,
       counterparty: counterparty !== description ? counterparty : null,
       method: method !== description && method !== counterparty ? method : null,
+      dateParts,
     };
   }
   return guessWithoutHeader(rows);
@@ -218,6 +226,86 @@ function guessWithoutHeader(rows: string[][]): ColumnMapping {
   };
 }
 
+// ---- 明細の形式（銀行・カード会社ごと） ----
+
+/**
+ * よく使う銀行・カード会社・電子マネーの CSV の形式。見出しから見分けて、
+ * 画面にどの形式として読んだかを出し、取り込む口座が選ばれていなければ合う口座を選ぶ。
+ * 列はどれも detectColumns で見出しから選ぶ（形式ごとの特別な読み方は detectColumns に入れる）。
+ */
+export interface CsvFormat {
+  id: string;
+  name: string;
+  /** この形式の口座の種類と、名前の手がかり */
+  accountTypes: AccountType[];
+  accountName: RegExp;
+  /** 見出しの行のセル（空白なし）で見分ける */
+  test: (header: string[]) => boolean;
+}
+
+const hasCell = (header: string[], pattern: RegExp) => header.some((c) => pattern.test(c));
+
+export const CSV_FORMATS: CsvFormat[] = [
+  {
+    id: 'paypay',
+    name: 'PayPay の取引履歴',
+    accountTypes: ['other'],
+    accountName: /paypay|ペイペイ/i,
+    test: (h) => hasCell(h, /^取引内容$/) && hasCell(h, /^取引先$/) && hasCell(h, /^取引方法$/),
+  },
+  {
+    id: 'paypay-bank',
+    name: 'PayPay銀行の入出金明細',
+    accountTypes: ['bank'],
+    accountName: /paypay|ペイペイ|ジャパンネット/i,
+    test: (h) => hasCell(h, /^操作日[(（]年[)）]$/),
+  },
+  {
+    id: 'smbc',
+    name: '三井住友銀行の入出金明細',
+    accountTypes: ['bank'],
+    accountName: /三井住友|smbc/i,
+    test: (h) => hasCell(h, /^年月日$/) && hasCell(h, /お引出し/) && hasCell(h, /お取り?扱い?内容/),
+  },
+  {
+    id: 'shinsei',
+    name: 'SBI新生銀行の入出金明細',
+    accountTypes: ['bank'],
+    accountName: /新生/,
+    test: (h) => hasCell(h, /^照会番号$/) && hasCell(h, /お預り金額/),
+  },
+  {
+    id: 'bank',
+    name: '銀行の入出金明細',
+    accountTypes: ['bank'],
+    accountName: /$^/,
+    test: (h) => hasCell(h, /残高/) && (hasCell(h, /出金|引出|支払/) || hasCell(h, /入出金/)),
+  },
+  {
+    id: 'card',
+    name: 'クレジットカードの利用明細',
+    accountTypes: ['credit'],
+    accountName: /$^/,
+    test: (h) => hasCell(h, /利用日/) && hasCell(h, /利用金額|ご利用金額/),
+  },
+];
+
+/** CSV の形式（見出しから見分ける。わからなければ null） */
+export function detectFormat(rows: string[][], mapping: ColumnMapping): CsvFormat | null {
+  if (mapping.headerRow < 0) return null;
+  const header = (rows[mapping.headerRow] ?? []).map(halfWidth);
+  return CSV_FORMATS.find((f) => f.test(header)) ?? null;
+}
+
+/** その形式の明細を取り込む口座（名前が合う口座が 1 つ、または種類が合う口座が 1 つだけのとき） */
+export function guessAccount(format: CsvFormat, accounts: Account[]): Account | null {
+  const candidates = accounts.filter((a) => !a.archived && format.accountTypes.includes(a.type));
+  const named = candidates.filter((a) => format.accountName.test(normalize(a.name)) || format.accountName.test(a.name));
+  // PayPay と PayPay銀行のように名前が似ているときは、種類で分ける
+  if (named.length === 1) return named[0];
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 /** 画面に出す列の名前（見出しがなければ「列1」…と 1 行目の中身） */
 export function columnLabels(rows: string[][], mapping: ColumnMapping): string[] {
   const width = Math.max(0, ...rows.map((r) => r.length));
@@ -251,7 +339,13 @@ export function readStatement(rows: string[][], mapping: ColumnMapping, accountT
   const result: StatementRow[] = [];
   for (let line = mapping.headerRow + 1; line < rows.length; line++) {
     const cells = rows[line];
-    const date = parseDateCell(cells[mapping.date] ?? '');
+    const date = mapping.dateParts
+      ? validDate(
+          Number(halfWidth(cells[mapping.dateParts[0]] ?? '')),
+          Number(halfWidth(cells[mapping.dateParts[1]] ?? '')),
+          Number(halfWidth(cells[mapping.dateParts[2]] ?? '')),
+        )
+      : parseDateCell(cells[mapping.date] ?? '');
     if (!date) continue;
     let signed: number | null = null;
     if (mapping.withdrawal !== null || mapping.deposit !== null) {
