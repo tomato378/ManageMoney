@@ -1,5 +1,5 @@
 import type { Account, Category, PaymentMethod, Transaction, TransactionInput } from '@/types';
-import { UNKNOWN_CATEGORY_ID } from './defaults';
+import { UNFILLED_CATEGORY_ID, UNFILLED_INCOME_CATEGORY_ID, UNKNOWN_CATEGORY_ID } from './defaults';
 import { guessCategoryId } from './receipt';
 
 /**
@@ -427,13 +427,17 @@ function findChargeSource(text: string, account: Account, ctx: SuggestContext): 
   return banks.find((a) => t.includes(normalize(a.name))) ?? banks[0] ?? null;
 }
 
-export type SkipReason = 'card' | 'point';
+export type SkipReason = 'card' | 'point' | 'charge';
 
 /**
- * 取り込む口座の残高が動かない行（最初は外しておく）。
- * PayPay の明細には、PayPay カードで払った分（PayPay の残高は減らない）や、ポイントの分（お金ではない）も出る。
+ * 最初は外しておく行。
+ * - card・point：取り込む口座の残高が動かない（PayPay の明細の、PayPay カードで払った分やポイントの分）
+ * - charge：電子マネーへのチャージ（どこからチャージしたかは、資金移動として自分で入力する）
  */
 export function skipReason(row: StatementRow, account: Account): SkipReason | null {
+  if (row.direction === 'in' && account.type !== 'bank' && account.type !== 'credit' && CHARGE.test(row.description)) {
+    return 'charge';
+  }
   const method = row.method ?? '';
   if (!method || /残高/.test(method)) return null;
   if (POINT_METHOD.test(method)) return 'point';
@@ -468,8 +472,9 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
       const card = findCardAccount(text, ctx);
       if (card) return { ...base, kind: 'transfer', categoryId: null, toAccountId: card.id };
     }
-    // 店名からわからなければ「不明」（あとで選べる）
+    // 店名からわからなければ「あとで記入」（あとでまとめて記入できる）
     const fallback =
+      ctx.categories.find((c) => c.id === UNFILLED_CATEGORY_ID) ??
       ctx.categories.find((c) => c.id === UNKNOWN_CATEGORY_ID) ??
       ctx.categories.find((c) => c.kind === 'expense' && c.id === 'other-expense') ??
       null;
@@ -489,14 +494,19 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
   return {
     ...base,
     kind: 'income',
-    categoryId: salary?.id ?? income.find((c) => c.id === 'other-income')?.id ?? income[0]?.id ?? null,
+    categoryId:
+      salary?.id ??
+      income.find((c) => c.id === UNFILLED_INCOME_CATEGORY_ID)?.id ??
+      income.find((c) => c.id === 'other-income')?.id ??
+      income[0]?.id ??
+      null,
   };
 }
 
 /**
  * 登録済みの記録を、明細の内容で直す案（もう一度取り込んだとき）。
- * - 前の取り込みでメモが内容だけ（「送った金額」など）になった記録に、相手・店名を足す。「不明」なら店名からカテゴリも選ぶ
- * - 前の取り込みで入った、残高が動かない行（カード払い・ポイント）の記録は、カードに移すか消す
+ * - 前の取り込みでメモが内容だけ（「送った金額」など）になった記録に、相手・店名を足す。「不明」なら店名からカテゴリを選び、わからなければ「あとで記入」にする
+ * - 前の取り込みで入った、最初は外す行（カード払い・ポイント・チャージ）の記録は、カードに移すか消す
  * 前の取り込みで作った記録（メモが明細の内容のまま）だけを対象にし、手で入れた記録は変えない。
  */
 export interface RecordFix {
@@ -511,32 +521,51 @@ export function recordFixes(
   rows: StatementRow[],
   account: Account,
   matched: Map<number, Transaction>,
+  transactions: Transaction[],
   ctx: SuggestContext,
 ): RecordFix[] {
   const fixes: RecordFix[] = [];
+  const used = new Set<string>();
+  const has = (id: string) => ctx.categories.some((c) => c.id === id);
   for (const row of rows) {
-    const tx = matched.get(row.line);
-    if (!tx || tx.auto) continue;
-    const memo = (tx.memo ?? '').trim();
-    const fromOldImport = memo === row.description.trim();
     const reason = skipReason(row, account);
     if (reason) {
-      if (!fromOldImport || tx.accountId !== account.id || tx.kind === 'transfer') continue;
+      // 前の取り込みで、この口座の支出・収入として入った記録（メモが明細の内容のまま）
+      const tx = transactions.find(
+        (t) =>
+          !used.has(t.id) &&
+          !t.auto &&
+          t.accountId === account.id &&
+          t.kind === (row.direction === 'out' ? 'expense' : 'income') &&
+          t.amount === row.amount &&
+          (t.memo ?? '').trim() === row.description.trim() &&
+          daysBetween(t.date, row.date) <= MATCH_TOLERANCE_DAYS,
+      );
+      if (!tx) continue;
+      used.add(tx.id);
       const card = reason === 'card' && tx.kind === 'expense' ? findCardAccount(row.method ?? '', ctx) : null;
       fixes.push(
         card
-          ? { tx, row, action: 'move', patch: { accountId: card.id, memo: rowMemo(row) || memo } }
+          ? { tx, row, action: 'move', patch: { accountId: card.id, memo: rowMemo(row) || tx.memo } }
           : { tx, row, action: 'remove', patch: {} },
       );
       continue;
     }
+    const tx = matched.get(row.line);
+    if (!tx || tx.auto || used.has(tx.id)) continue;
+    const memo = (tx.memo ?? '').trim();
+    const fromOldImport = memo === row.description.trim();
     const next = rowMemo(row);
     if (!next || next === memo || (memo !== '' && !fromOldImport)) continue;
     const patch: Partial<TransactionInput> = { memo: next };
     if (tx.kind === 'expense' && (tx.categoryId === UNKNOWN_CATEGORY_ID || tx.categoryId === null)) {
       const guessed = guessCategoryId(rowText(row), ctx.categories);
       if (guessed) patch.categoryId = guessed;
+      else if (has(UNFILLED_CATEGORY_ID)) patch.categoryId = UNFILLED_CATEGORY_ID;
+    } else if (tx.kind === 'income' && tx.categoryId === 'other-income' && has(UNFILLED_INCOME_CATEGORY_ID)) {
+      patch.categoryId = UNFILLED_INCOME_CATEGORY_ID;
     }
+    used.add(tx.id);
     fixes.push({ tx, row, action: 'memo', patch });
   }
   return fixes;

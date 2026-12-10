@@ -1,5 +1,5 @@
 import { migratePaymentMethods, type AppData } from '@/data/state';
-import { DEFAULT_CATEGORIES, UNKNOWN_CATEGORY_ID } from './defaults';
+import { BUILTIN_CATEGORY_IDS, DEFAULT_CATEGORIES } from './defaults';
 
 const APP = 'managemoney';
 const VERSION = 1;
@@ -22,15 +22,17 @@ export function normalizeData(value: unknown): AppData | null {
   if (!isObject(value)) return null;
   if (!LIST_KEYS.every((key) => Array.isArray(value[key]))) return null;
   const settings = isObject(value.settings) ? value.settings : {};
-  // 「不明」カテゴリが無い（前のバージョンの）データには足す
+  // 「不明」「あとで記入」カテゴリが無い（前のバージョンの）データには足す
   const categories = value.categories as AppData['categories'];
-  const unknown = DEFAULT_CATEGORIES.find((c) => c.id === UNKNOWN_CATEGORY_ID)!;
+  const missing = DEFAULT_CATEGORIES.filter(
+    (d) => BUILTIN_CATEGORY_IDS.includes(d.id) && !categories.some((c) => c.id === d.id),
+  );
   return migratePaymentMethods({
     accounts: value.accounts as AppData['accounts'],
     paymentMethods: Array.isArray(value.paymentMethods)
       ? (value.paymentMethods as AppData['paymentMethods'])
       : undefined,
-    categories: categories.some((c) => c.id === UNKNOWN_CATEGORY_ID) ? categories : [...categories, { ...unknown }],
+    categories: missing.length > 0 ? [...categories, ...missing.map((c) => ({ ...c }))] : categories,
     transactions: value.transactions as AppData['transactions'],
     budgets: value.budgets as AppData['budgets'],
     goals: value.goals as AppData['goals'],

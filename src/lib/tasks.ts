@@ -3,6 +3,7 @@ import type { Account, AccountType } from '@/types';
 import { advanceSummary, advanceTitle, openAdvances, peopleLabel } from './advance';
 import { dayOf, lastPaymentDateOnOrBefore } from './cardBilling';
 import { addDays, addMonths, monthOf } from './date';
+import { isUnfilled } from './defaults';
 import { formatYen } from './money';
 
 /**
@@ -10,10 +11,11 @@ import { formatYen } from './money';
  * - 登録の警告：銀行・カード・支払い方法が無い、引き落とし口座や引き落とし日が設定されていない
  * - 残高の確認：前回の確認から 1 か月たった、またはカードの引き落としが終わった口座
  * - 立替の回収待ち：精算していない立替
+ * - あとで記入：明細から取り込んで、カテゴリが「あとで記入」のままの取引
  */
 export interface Task {
   id: string;
-  kind: 'setup' | 'balance' | 'advance';
+  kind: 'setup' | 'balance' | 'advance' | 'fill';
   title: string;
   detail: string;
   /** 残高の確認の対象 */
@@ -98,6 +100,17 @@ export function buildTasks(
         .filter(Boolean)
         .join('・'),
       href: `/advance/${tx.id}`,
+    });
+  }
+
+  const unfilled = transactions.filter((t) => t.kind !== 'transfer' && isUnfilled(t.categoryId));
+  if (unfilled.length > 0) {
+    tasks.push({
+      id: 'fill',
+      kind: 'fill',
+      title: `「あとで記入」の取引が ${unfilled.length} 件あります`,
+      detail: `何に使ったか・何のお金かを記入してください（合計 ${formatYen(unfilled.reduce((sum, t) => sum + t.amount, 0))}）`,
+      href: '/unfilled',
     });
   }
 

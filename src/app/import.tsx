@@ -23,7 +23,7 @@ import {
   type StatementRow,
 } from '@/lib/csvImport';
 import { formatDate } from '@/lib/date';
-import { UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
+import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Account, TransactionInput, TransactionKind } from '@/types';
 import { Button, Card, Chip, ChipRow, Empty, Field, Screen, Segmented, SectionTitle, TextLink } from '@/ui/components';
@@ -45,6 +45,9 @@ interface Candidate {
   /** この行の取引を記録する口座（カード払いなら、そのカード） */
   own: Account;
 }
+
+/** カテゴリの並び：「あとで記入」→「不明」→ そのほか */
+const rank = (id: string) => (isUnfilled(id) ? 0 : id === UNKNOWN_CATEGORY_ID ? 1 : 2);
 
 const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
 
@@ -120,16 +123,14 @@ export default function ImportScreen() {
   const missingIn = candidates.filter((c) => !c.duplicate && !c.skip && c.row.direction === 'in');
   const skipped = candidates.filter((c) => c.skip && !c.duplicate);
   // 前の取り込みで足りなかった記録を直す（相手・店名をメモに足す、カード払い・ポイントの記録を移す・消す）
-  const fixes = account ? recordFixes(statement, account, matched, ctx) : [];
+  const fixes = account ? recordFixes(statement, account, matched, transactions, ctx) : [];
   const fixOptions = applyFixes
     ? fixes.map((f) => ({ id: f.tx.id, patch: f.action === 'remove' ? null : f.patch }))
     : [];
   const memoFixes = fixes.filter((f) => f.action === 'memo').length;
   const movedFixes = fixes.filter((f) => f.action === 'move').length;
   const removedFixes = fixes.filter((f) => f.action === 'remove').length;
-  const unknownCount = selected.filter(
-    (c) => c.input.kind === 'expense' && c.input.categoryId === UNKNOWN_CATEGORY_ID,
-  ).length;
+  const unfilledCount = selected.filter((c) => c.input.kind !== 'transfer' && isUnfilled(c.input.categoryId)).length;
   const extra = account ? unmatchedRecords(statement, account.id, transactions, matched) : [];
   const sum = (list: Candidate[]) => list.reduce((total, c) => total + c.row.amount, 0);
 
@@ -323,8 +324,10 @@ export default function ImportScreen() {
           ) : null}
           {missingOut.length > 0 ? (
             <Text style={styles.hint}>
-              下の一覧で、何に使ったかを選んでください（「変更」）。店名からわかるものはカテゴリを選んであり、わからないものは「不明」になっています。わからなければ「不明」のままで大丈夫です。
-              {unknownCount > 0 ? `今「不明」は ${unknownCount} 件です。` : ''}
+              店名からわかるものはカテゴリを選んであり、わからないものは「あとで記入」になっています。今わかるものは下の一覧の「変更」で選べます。
+              {unfilledCount > 0
+                ? `「あとで記入」の ${unfilledCount} 件は、取り込んだあとホームの「やること」からまとめて記入できます。`
+                : ''}
             </Text>
           ) : null}
           {skipped.length > 0 ? (
@@ -339,8 +342,12 @@ export default function ImportScreen() {
               ]
                 .filter(Boolean)
                 .join('・')}
-              は、{account.name}
-              のお金の残高が動かないので最初から外しています。
+              {skipped.some((c) => c.skip !== 'charge')
+                ? `は、${account.name}のお金の残高が動かないので最初から外しています。`
+                : ''}
+              {skipped.some((c) => c.skip === 'charge')
+                ? `チャージ ${skipped.filter((c) => c.skip === 'charge').length} 件は、どこからチャージしたかを資金移動で入力する前提で外しています（「取り込む」を押すと資金移動として記録します）。`
+                : ''}
               {skipped.some((c) => c.skip === 'card')
                 ? skipped.some((c) => c.skip === 'card' && c.own.id !== account.id)
                   ? 'カードの分は、カードの明細を取り込むか、下の一覧で「取り込む」を押すとカードの支出として記録します。'
@@ -358,10 +365,12 @@ export default function ImportScreen() {
                 />
               </ChipRow>
               {[
-                memoFixes > 0 ? `・${memoFixes} 件のメモに相手・店名を足す（「不明」は店名からカテゴリも選ぶ）` : null,
+                memoFixes > 0
+                  ? `・${memoFixes} 件のメモに相手・店名を足す（「不明」は店名からカテゴリを選び、わからなければ「あとで記入」にする）`
+                  : null,
                 movedFixes > 0 ? `・カードで払った ${movedFixes} 件を、そのカードの支出に移す` : null,
                 removedFixes > 0
-                  ? `・カードで払った分・ポイントの分 ${removedFixes} 件を消す（${account.name}の残高を動かさないので、消すと残高の計算が正しくなります）`
+                  ? `・カード払い・ポイント・チャージの分として入った ${removedFixes} 件を消す（カード払い・ポイントは${account.name}の残高を動かさず、チャージは資金移動で入力するので、消すと残高の計算が正しくなります）`
                   : null,
               ]
                 .filter(Boolean)
@@ -530,7 +539,8 @@ function CandidateRow({
     input.kind === 'transfer'
       ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}`
       : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
-  const skipLabel = skip === 'card' ? 'カード払い・' : skip === 'point' ? 'ポイント・' : '';
+  const skipLabel =
+    skip === 'card' ? 'カード払い・' : skip === 'point' ? 'ポイント・' : skip === 'charge' ? 'チャージ・' : '';
   const kinds: TransactionKind[] = row.direction === 'out' ? ['expense', 'transfer'] : ['income', 'transfer'];
   const others = accounts.filter((a) => a.id !== account.id);
 
@@ -598,8 +608,8 @@ function CandidateRow({
             <ChipRow>
               {categories
                 .filter((c) => c.kind === input.kind)
-                // 「不明」を先頭に
-                .sort((a, b) => Number(b.id === UNKNOWN_CATEGORY_ID) - Number(a.id === UNKNOWN_CATEGORY_ID))
+                // 「あとで記入」「不明」を先頭に
+                .sort((a, b) => rank(a.id) - rank(b.id))
                 .map((c) => (
                   <Chip
                     key={c.id}

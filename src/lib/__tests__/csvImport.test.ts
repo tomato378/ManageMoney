@@ -17,6 +17,7 @@ import {
   suggestTransaction,
 } from '../csvImport';
 import { DEFAULT_CATEGORIES } from '../defaults';
+import { buildTasks } from '../tasks';
 
 const bank: Account = { id: 'bank', name: '三井住友銀行', type: 'bank', balance: 0, sortOrder: 1, archived: false };
 const card: Account = { id: 'card', name: '楽天カード', type: 'credit', balance: 0, sortOrder: 2, archived: false };
@@ -239,9 +240,9 @@ describe('アプリの記録との突き合わせ', () => {
     expect(unmatchedRecords(rows, 'card', data.transactions, matched).map((t) => t.memo)).toEqual(['明細に無い']);
   });
 
-  it('店名からカテゴリがわからない支出は「不明」にする', () => {
+  it('店名からカテゴリがわからない支出は「あとで記入」にする', () => {
     expect(suggestTransaction({ ...row(1, '2026-12-01', 1200), description: 'ｶ)ﾅｿﾞﾉﾐｾ' }, card, ctx).categoryId).toBe(
-      'unknown',
+      'unfilled',
     );
   });
 });
@@ -347,17 +348,22 @@ describe('PayPay の取引履歴', () => {
     expect(rowMemo({ description: 'カード利用', counterparty: '' })).toBe('カード利用');
   });
 
-  it('店名からカテゴリを選び、送金はわからなければ「不明」', () => {
+  it('店名からカテゴリを選び、送金・受け取りは「あとで記入」', () => {
     expect(suggestTransaction(rows[3], paypay, ppCtx)).toMatchObject({ kind: 'expense', categoryId: 'food' });
     expect(suggestTransaction(rows[1], paypay, ppCtx)).toMatchObject({
       kind: 'expense',
-      categoryId: 'unknown',
+      categoryId: 'unfilled',
       memo: '送った：山田花子',
     });
-    expect(suggestTransaction(rows[0], paypay, ppCtx)).toMatchObject({ kind: 'income', accountId: 'paypay' });
+    expect(suggestTransaction(rows[0], paypay, ppCtx)).toMatchObject({
+      kind: 'income',
+      accountId: 'paypay',
+      categoryId: 'unfilled-income',
+    });
   });
 
-  it('チャージは、取引方法の銀行からの資金移動', () => {
+  it('チャージは自分で資金移動を入力するので外す。取り込むなら取引方法の銀行からの資金移動', () => {
+    expect(skipReason(rows[2], paypay)).toBe('charge');
     expect(suggestTransaction(rows[2], paypay, ppCtx)).toMatchObject({
       kind: 'transfer',
       accountId: 'sbi',
@@ -367,7 +373,7 @@ describe('PayPay の取引履歴', () => {
   });
 
   it('カードで払った分とポイントの分は、PayPay の残高が動かないので外す', () => {
-    expect(rows.map((r) => skipReason(r, paypay))).toEqual([null, null, null, null, 'card', 'point', 'point']);
+    expect(rows.map((r) => skipReason(r, paypay))).toEqual([null, null, 'charge', null, 'card', 'point', 'point']);
     // カードがあれば、そのカードの支出の案にする
     const pm = {
       id: 'pm',
@@ -391,7 +397,7 @@ describe('PayPay の取引履歴', () => {
     ).toEqual([null]);
   });
 
-  it('前の取り込みで内容だけになったメモを直し、カード払い・ポイントの記録は消す（手で入れた記録は変えない）', () => {
+  it('前の取り込みで内容だけになったメモを直し、カード払い・ポイント・チャージの記録は消す（手で入れた記録は変えない）', () => {
     let data = saveAccount(saveAccount(seedData(), paypay), sbi);
     const old = (row: (typeof rows)[number], memo = row.description) =>
       ({
@@ -405,6 +411,7 @@ describe('PayPay の取引履歴', () => {
         memo,
       }) as const;
     data = saveTransaction(data, null, old(rows[1]));
+    data = saveTransaction(data, null, old(rows[2]));
     data = saveTransaction(data, null, old(rows[3]));
     data = saveTransaction(data, null, old(rows[4]));
     data = saveTransaction(data, null, old(rows[5]));
@@ -412,9 +419,10 @@ describe('PayPay の取引履歴', () => {
     const paypayBalance = data.accounts.find((a) => a.id === 'paypay')!.balance;
     const ctxNow = { ...ppCtx, accounts: data.accounts, categories: data.categories };
     const matched = matchStatement(rows, 'paypay', data.transactions);
-    const fixes = recordFixes(rows, paypay, matched, ctxNow);
+    const fixes = recordFixes(rows, paypay, matched, data.transactions, ctxNow);
     expect(fixes.map((f) => [f.tx.memo, f.action, f.patch])).toEqual([
-      ['送った金額', 'memo', { memo: '送った：山田花子' }],
+      ['送った金額', 'memo', { memo: '送った：山田花子', categoryId: 'unfilled' }],
+      ['チャージ', 'remove', {}],
       ['支払い', 'memo', { memo: 'セブン-イレブン - 横浜店', categoryId: 'food' }],
       ['支払い', 'remove', {}],
       ['投資', 'remove', {}],
@@ -429,7 +437,19 @@ describe('PayPay の取引履歴', () => {
       'セブン-イレブン - 横浜店',
       '送った：山田花子',
     ]);
-    // メモを直しても残高は変わらず、間違って引いていたカード払い・ポイントの分は戻る
-    expect(data.accounts.find((a) => a.id === 'paypay')!.balance).toBe(paypayBalance + 1200 + 100);
+    // メモを直しても残高は変わらず、間違って引いていたカード払い・ポイントの分は戻り、収入にしていたチャージの分は減る
+    expect(data.accounts.find((a) => a.id === 'paypay')!.balance).toBe(paypayBalance + 1200 + 100 - 20000);
+  });
+});
+
+describe('あとで記入', () => {
+  it('取引があれば「やること」に出る', () => {
+    let data = seedData();
+    const base = { accountId: 'cash', toAccountId: null, paymentMethodId: null, date: '2026-12-09', memo: '' };
+    data = saveTransaction(data, null, { ...base, kind: 'expense', amount: 870, categoryId: 'unfilled' });
+    data = saveTransaction(data, null, { ...base, kind: 'income', amount: 400, categoryId: 'unfilled-income' });
+    data = saveTransaction(data, null, { ...base, kind: 'expense', amount: 100, categoryId: 'food' });
+    const task = buildTasks(data, '2026-12-10').find((t) => t.kind === 'fill');
+    expect(task).toMatchObject({ title: '「あとで記入」の取引が 2 件あります', href: '/unfilled' });
   });
 });

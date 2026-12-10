@@ -3,6 +3,17 @@ import type { Account, AccountType, AppSettings, Category, PaymentMethod, Paymen
 /** 「不明」カテゴリ（何に使ったかわからない支出：残高の差額や、明細で思い出せない行） */
 export const UNKNOWN_CATEGORY_ID = 'unknown';
 
+/** 「あとで記入」カテゴリ（明細から取り込んで、何に使ったか・何のお金かをまだ書いていない取引） */
+export const UNFILLED_CATEGORY_ID = 'unfilled';
+export const UNFILLED_INCOME_CATEGORY_ID = 'unfilled-income';
+
+/** 消せないカテゴリ（取り込みや残高の確認で使う） */
+export const BUILTIN_CATEGORY_IDS = [UNKNOWN_CATEGORY_ID, UNFILLED_CATEGORY_ID, UNFILLED_INCOME_CATEGORY_ID];
+
+export function isUnfilled(categoryId: string | null | undefined): boolean {
+  return categoryId === UNFILLED_CATEGORY_ID || categoryId === UNFILLED_INCOME_CATEGORY_ID;
+}
+
 /** 初回ログイン時に作るカテゴリ。ID を固定して二重作成を防ぐ */
 export const DEFAULT_CATEGORIES: Category[] = [
   { id: 'food', name: '食費', kind: 'expense', icon: 'restaurant', color: '#F97316', sortOrder: 0 },
@@ -16,9 +27,18 @@ export const DEFAULT_CATEGORIES: Category[] = [
   { id: 'medical', name: '医療', kind: 'expense', icon: 'medkit', color: '#EF4444', sortOrder: 8 },
   { id: 'other-expense', name: 'その他', kind: 'expense', icon: 'ellipsis-horizontal', color: '#6B7280', sortOrder: 9 },
   { id: UNKNOWN_CATEGORY_ID, name: '不明', kind: 'expense', icon: 'help-circle', color: '#9CA3AF', sortOrder: 10 },
+  { id: UNFILLED_CATEGORY_ID, name: 'あとで記入', kind: 'expense', icon: 'create', color: '#CBD5E1', sortOrder: 11 },
   { id: 'salary', name: '給与', kind: 'income', icon: 'cash', color: '#16A34A', sortOrder: 0 },
   { id: 'side-job', name: '副業', kind: 'income', icon: 'briefcase', color: '#0EA5E9', sortOrder: 1 },
   { id: 'other-income', name: 'その他収入', kind: 'income', icon: 'gift', color: '#84CC16', sortOrder: 2 },
+  {
+    id: UNFILLED_INCOME_CATEGORY_ID,
+    name: 'あとで記入',
+    kind: 'income',
+    icon: 'create',
+    color: '#CBD5E1',
+    sortOrder: 3,
+  },
 ];
 
 export const DEFAULT_ACCOUNT: Account = {

@@ -66,6 +66,8 @@ export function TaskList() {
           />
         ) : task.kind === 'advance' ? (
           <AdvanceTask key={task.id} task={task} />
+        ) : task.kind === 'fill' ? (
+          <FillTask key={task.id} task={task} />
         ) : (
           <SetupTask key={task.id} task={task} />
         ),
@@ -182,6 +184,18 @@ function AdvanceTask({ task }: { task: Task }) {
       <Text style={styles.detail}>{task.detail}</Text>
       <View style={styles.actions}>
         <TextLink title="回収・精算" onPress={() => router.push(task.href as Href)} />
+      </View>
+    </View>
+  );
+}
+
+function FillTask({ task }: { task: Task }) {
+  return (
+    <View style={styles.task}>
+      <Text style={styles.title}>✏️ {task.title}</Text>
+      <Text style={styles.detail}>{task.detail}</Text>
+      <View style={styles.actions}>
+        <TextLink title="記入する" onPress={() => router.push(task.href as Href)} />
       </View>
     </View>
   );
