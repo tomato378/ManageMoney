@@ -272,7 +272,7 @@ export function saveTransaction(
   now = Date.now(),
 ): AppData {
   const tx: Transaction = { ...input, id: before?.id ?? newId(), createdAt: before?.createdAt ?? now };
-  const next = resyncCardPayments(applyChange(data, before, tx), [before, tx]);
+  const next = resyncCardPayments(applyChange(ensureAdvance(data, input), before, tx), [before, tx]);
   return resyncAdvances(next, [tx.id, before?.reimbursement?.advanceId, input.reimbursement?.advanceId]);
 }
 
@@ -339,6 +339,19 @@ export function importTransactions(
 }
 
 // ---- 立替 ----
+
+/**
+ * 回収としてつないだ支出が、ふつうの支出（立替にしていない）なら立替にする。回収した相手がわかれば立替の相手にする。
+ * 立替の印だけを付けるので、残高は動かない。もう立替のものは変えない。
+ */
+function ensureAdvance(data: AppData, input: TransactionInput): AppData {
+  const link = input.kind === 'income' ? input.reimbursement : null;
+  const target = link ? data.transactions.find((t) => t.id === link.advanceId && t.kind === 'expense') : undefined;
+  if (!link || !target || target.advance) return data;
+  const person = link.person?.trim();
+  const advance = { people: person ? [{ name: person, expected: null }] : [], settled: false, ownAmount: null };
+  return { ...data, transactions: data.transactions.map((t) => (t.id === target.id ? { ...t, advance } : t)) };
+}
 
 function reimbursedTotal(transactions: Transaction[], advanceId: string): number {
   return reimbursementsOf(transactions, advanceId).reduce((sum, r) => sum + r.amount, 0);

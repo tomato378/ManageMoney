@@ -68,6 +68,28 @@ export function openAdvances(transactions: Transaction[]): Transaction[] {
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
 }
 
+/** 回収としてつなげる、ふつうの支出（立替にしていないもの）を探す期間（日） */
+export const REIMBURSABLE_DAYS = 60;
+
+/**
+ * 回収としてつなげられる、ふつうの支出（入金の日までの 60 日。新しい順）。
+ * 立替として記録し忘れた支出に、あとから回収をつなぐため。つなぐとその支出は立替になる。
+ */
+export function reimbursableExpenses(transactions: Transaction[], date: string, limit = 15): Transaction[] {
+  const from = new Date(`${date}T00:00:00Z`);
+  from.setUTCDate(from.getUTCDate() - REIMBURSABLE_DAYS);
+  const start = from.toISOString().slice(0, 10);
+  return transactions
+    .filter((t) => t.kind === 'expense' && !t.advance && !t.auto && t.date <= date && t.date >= start)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+    .slice(0, limit);
+}
+
+/** PayPay の「受け取った：たろう」のようなメモから、お金をくれた人の名前 */
+export function personFromMemo(memo: string): string | null {
+  return memo.match(/^受け取った[:：]\s*(.+)$/)?.[1]?.trim() || null;
+}
+
 /** 割り勘：自分を含めた人数で割った 1 人分（端数は切り捨て、余りは自分の分になる） */
 export function splitEvenly(amount: number, peopleCount: number): number {
   return Math.floor(amount / (peopleCount + 1));

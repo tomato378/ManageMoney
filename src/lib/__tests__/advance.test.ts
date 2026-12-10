@@ -9,7 +9,7 @@ import {
   type AppData,
 } from '@/data/state';
 import type { TransactionInput } from '@/types';
-import { advanceSummary, openAdvances, splitEvenly } from '../advance';
+import { advanceSummary, openAdvances, personFromMemo, reimbursableExpenses, splitEvenly } from '../advance';
 import { budgetStatuses, expenseByCategory, summarizeTransactions } from '../calc';
 
 // 11/20 の飲み会 ¥10,000 を銀行のカードで立て替え（田中・佐藤 各 ¥3,333 の予定）
@@ -147,5 +147,82 @@ describe('立替と回収', () => {
     data = recordReimbursement(data, id, { amount: 1000, accountId: 'bank', date: '2026-11-25', person: null });
     data = recordReimbursement(data, id, { amount: 500, accountId: 'bank', date: '2026-11-25', person: '鈴木' });
     expect(advanceSummary(advanceOf(data, id), data.transactions).unassigned).toBe(1500);
+  });
+});
+
+describe('立替にしていない支出に回収をつなぐ', () => {
+  function plain(): { data: AppData; id: string } {
+    let data = saveAccount(seedData(), {
+      id: 'bank',
+      name: '銀行',
+      type: 'bank',
+      balance: 100000,
+      sortOrder: 1,
+      archived: false,
+    });
+    data = saveTransaction(data, null, { ...dinner, advance: null, memo: 'ランチ', amount: 2000 }, 1);
+    return { data, id: data.transactions[0].id };
+  }
+  const income = (id: string, person: string | null): TransactionInput => ({
+    kind: 'income',
+    amount: 1000,
+    categoryId: null,
+    accountId: 'bank',
+    toAccountId: null,
+    date: '2026-11-22',
+    memo: '受け取った：たろう',
+    reimbursement: { advanceId: id, person },
+  });
+
+  it('つなぐと、その支出が立替になり、相手が足される（残高は入金の分だけ動く）', () => {
+    const { data, id } = plain();
+    const next = saveTransaction(data, null, income(id, 'たろう'), 2);
+    const expense = next.transactions.find((t) => t.id === id)!;
+    expect(expense.advance).toEqual({ people: [{ name: 'たろう', expected: null }], settled: false, ownAmount: null });
+    expect(expense.amount).toBe(2000);
+    expect(next.accounts.find((a) => a.id === 'bank')!.balance).toBe(100000 - 2000 + 1000);
+    expect(openAdvances(next.transactions).map((t) => t.id)).toEqual([id]);
+    expect(advanceSummary(expense, next.transactions)).toMatchObject({ reimbursed: 1000, ownAmount: 1000 });
+    // 家計簿の収入には入らない
+    expect(summarizeTransactions(next.transactions).income).toBe(0);
+  });
+
+  it('相手を指定しなければ相手なしの立替。2 回目からは立替を変えない', () => {
+    const { data, id } = plain();
+    let next = saveTransaction(data, null, income(id, null), 2);
+    expect(next.transactions.find((t) => t.id === id)!.advance?.people).toEqual([]);
+    next = saveTransaction(next, null, income(id, 'はなこ'), 3);
+    expect(next.transactions.find((t) => t.id === id)!.advance?.people).toEqual([]);
+    expect(advanceSummary(next.transactions.find((t) => t.id === id)!, next.transactions).reimbursed).toBe(2000);
+  });
+});
+
+describe('回収をつなげる支出・メモの相手', () => {
+  it('入金の日までの 60 日間の、立替にしていない支出（新しい順）', () => {
+    const tx = (id: string, date: string, extra = {}) => ({
+      ...dinner,
+      id,
+      date,
+      createdAt: 1,
+      advance: null,
+      ...extra,
+    });
+    const list = reimbursableExpenses(
+      [
+        tx('a', '2026-09-01'),
+        tx('b', '2026-10-01'),
+        tx('c', '2026-11-20'),
+        tx('d', '2026-11-25'),
+        tx('e', '2026-11-10', { advance: dinner.advance }),
+        tx('f', '2026-11-11', { kind: 'income' }),
+      ],
+      '2026-11-22',
+    );
+    expect(list.map((t) => t.id)).toEqual(['c', 'b']);
+  });
+
+  it('「受け取った：たろう」から相手の名前', () => {
+    expect(personFromMemo('受け取った：たろう')).toBe('たろう');
+    expect(personFromMemo('給与')).toBeNull();
   });
 });

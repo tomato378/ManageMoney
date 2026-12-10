@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { saveTransaction } from '@/data/repo';
+import { advanceTitle, openAdvances, peopleLabel, personFromMemo, reimbursableExpenses } from '@/lib/advance';
 import { formatDate } from '@/lib/date';
 import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -28,7 +29,7 @@ export default function UnfilledScreen() {
       <Stack.Screen options={{ title: 'あとで記入' }} />
       <Card>
         <Text style={styles.text}>
-          明細から取り込んで、何に使ったか・何のお金かをまだ書いていない取引です。メモを書き足して、カテゴリを選ぶと記入済みになります。わからないものは「不明」を選んでください。
+          明細から取り込んで、何に使ったか・何のお金かをまだ書いていない取引です。メモを書き足して、カテゴリを選ぶと記入済みになります。立て替えた分を返してもらったお金は「立替の回収」から、どの支出の分かを選べます。わからないものは「不明」を選んでください。
         </Text>
         {list.length > 0 ? (
           <Text style={styles.summary}>
@@ -46,8 +47,14 @@ export default function UnfilledScreen() {
 }
 
 function UnfilledItem({ tx }: { tx: Transaction }) {
-  const { allAccounts, categories } = useData();
+  const { allAccounts, categories, transactions } = useData();
   const [memo, setMemo] = useState(tx.memo);
+  // 収入：立て替えた分を返してもらったお金なら、その立替（または立替にしていない支出）につなぐ
+  const [reimbursing, setReimbursing] = useState(false);
+  const [person, setPerson] = useState(personFromMemo(tx.memo) ?? '');
+  const advances = tx.kind === 'income' ? openAdvances(transactions) : [];
+  const expenses = tx.kind === 'income' ? reimbursableExpenses(transactions, tx.date) : [];
+  const categoryName = (t: Transaction) => categories.find((c) => c.id === t.categoryId)?.name;
   const account = allAccounts.find((a) => a.id === tx.accountId);
   const choices = categories
     .filter((c) => c.kind === tx.kind && !isUnfilled(c.id))
@@ -57,6 +64,17 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
   function choose(categoryId: string) {
     const { id: _id, createdAt: _createdAt, ...input } = tx;
     saveTransaction(tx, { ...input, categoryId, memo: memo.trim() });
+  }
+
+  function reimburse(advance: Transaction) {
+    const { id: _id, createdAt: _createdAt, ...input } = tx;
+    const who = person.trim() || null;
+    saveTransaction(tx, {
+      ...input,
+      categoryId: null,
+      memo: memo.trim() || `立替の回収：${advance.memo || '立替'}${who ? `（${who}）` : ''}`,
+      reimbursement: { advanceId: advance.id, person: who },
+    });
   }
 
   return (
@@ -81,7 +99,46 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
         {choices.map((c) => (
           <Chip key={c.id} label={c.name} icon={c.icon} color={c.color} selected={false} onPress={() => choose(c.id)} />
         ))}
+        {tx.kind === 'income' ? (
+          <Chip label="立替の回収" icon="people" selected={reimbursing} onPress={() => setReimbursing(!reimbursing)} />
+        ) : null}
       </ChipRow>
+      {reimbursing ? (
+        <View style={styles.reimburse}>
+          <Text style={styles.hint}>
+            どの支出を立て替えた分ですか？選ぶと回収としてつなぎます（家計簿の収入には入れません。立替にしていない支出は立替になります）。
+          </Text>
+          <Input
+            value={person}
+            onChangeText={setPerson}
+            placeholder="誰から（任意）"
+            accessibilityLabel={`${formatDate(tx.date)} ${formatYen(tx.amount)} を誰から回収したか`}
+          />
+          {advances.length > 0 ? <Text style={styles.label}>回収待ちの立替</Text> : null}
+          <ChipRow>
+            {advances.map((t) => (
+              <Chip
+                key={t.id}
+                label={`${advanceTitle(t, categoryName(t))} ${formatYen(t.amount)}${peopleLabel(t) ? `（${peopleLabel(t)}）` : ''}`}
+                selected={false}
+                onPress={() => reimburse(t)}
+              />
+            ))}
+          </ChipRow>
+          <Text style={styles.label}>立替にしていない支出（この日までの 60 日間）</Text>
+          {expenses.length === 0 ? <Text style={styles.hint}>選べる支出がありません。</Text> : null}
+          <ChipRow>
+            {expenses.map((t) => (
+              <Chip
+                key={t.id}
+                label={`${advanceTitle(t, categoryName(t))} ${formatYen(t.amount)}`}
+                selected={false}
+                onPress={() => reimburse(t)}
+              />
+            ))}
+          </ChipRow>
+        </View>
+      ) : null}
       <View style={styles.actions}>
         <TextLink
           title="詳しく編集"
@@ -100,4 +157,7 @@ const styles = StyleSheet.create({
   account: { flex: 1, minWidth: 0, fontSize: 13, color: colors.subText },
   amount: { fontSize: 16, fontWeight: '700' },
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  reimburse: { gap: spacing.sm },
+  hint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
+  label: { fontSize: 12, fontWeight: '600', color: colors.text },
 });
