@@ -101,6 +101,8 @@ export interface Transaction {
    * 無ければ、残高を入力したあとに記録したかどうかで決める
    */
   afterBalanceCheck?: boolean | null;
+  /** 明細（CSV）から取り込んだときの目印（口座 ID と取引番号など）。同じ行を二重に取り込まないために使う */
+  importKey?: string | null;
   createdAt: number;
 }
 

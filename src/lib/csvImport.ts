@@ -126,6 +126,8 @@ export interface ColumnMapping {
   method: number | null;
   /** 日付が年・月・日の 3 つの列に分かれているとき（PayPay銀行など） */
   dateParts?: [number, number, number] | null;
+  /** 取引ごとの番号（任意。PayPay の「取引番号」。二重に取り込まないための目印） */
+  ref?: number | null;
 }
 
 const DATE_HEADERS = [/利用日/, /取引日/, /取扱日/, /年月日/, /日付/, /^日$/];
@@ -139,6 +141,7 @@ const DEPOSIT_HEADERS = /入金|預入|預け入れ|お預かり|お預り|預�
 const BALANCE_HEADERS = /残高/;
 const COUNTERPARTY_HEADERS = [/取引先|相手|送金先|振込先|振込元|依頼人/];
 const METHOD_HEADERS = [/取引方法|支払方法|支払い方法|お支払方法|お支払い方法/];
+const REF_HEADERS = [/^取引番号$/];
 
 function findHeader(cells: string[], patterns: RegExp[], exclude?: RegExp): number | null {
   for (const pattern of patterns) {
@@ -179,6 +182,7 @@ export function detectColumns(rows: string[][]): ColumnMapping {
       counterparty: counterparty !== description ? counterparty : null,
       method: method !== description && method !== counterparty ? method : null,
       dateParts,
+      ref: findHeader(cells, REF_HEADERS),
     };
   }
   return guessWithoutHeader(rows);
@@ -239,62 +243,78 @@ export interface CsvFormat {
   /** この形式の口座の種類と、名前の手がかり */
   accountTypes: AccountType[];
   accountName: RegExp;
-  /** 見出しの行のセル（空白なし）で見分ける */
-  test: (header: string[]) => boolean;
+  /** 1 行目のセルと見出しの行のセル（NFKC・空白なし。見出しが無ければ空）で見分ける */
+  test: (first: string[], header: string[]) => boolean;
 }
 
-const hasCell = (header: string[], pattern: RegExp) => header.some((c) => pattern.test(c));
+const hasCell = (cells: string[], pattern: RegExp) => cells.some((c) => pattern.test(c));
 
 export const CSV_FORMATS: CsvFormat[] = [
   {
-    id: 'paypay',
-    name: 'PayPay の取引履歴',
-    accountTypes: ['other'],
-    accountName: /paypay|ペイペイ/i,
-    test: (h) => hasCell(h, /^取引内容$/) && hasCell(h, /^取引先$/) && hasCell(h, /^取引方法$/),
+    id: 'saison',
+    name: 'セゾンカードの利用明細',
+    accountTypes: ['credit'],
+    accountName: /セゾン|saison/i,
+    test: (first, header) => first[0] === 'カード名称' || hasCell(header, /^ご利用店名及び商品名$/),
   },
   {
-    id: 'paypay-bank',
-    name: 'PayPay銀行の入出金明細',
-    accountTypes: ['bank'],
-    accountName: /paypay|ペイペイ|ジャパンネット/i,
-    test: (h) => hasCell(h, /^操作日[(（]年[)）]$/),
+    id: 'olive',
+    name: 'Olive クレジット（三井住友カード）の利用明細',
+    accountTypes: ['credit'],
+    accountName: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i,
+    test: (first) => hasCell(first, /olive/i),
   },
   {
     id: 'smbc',
     name: '三井住友銀行の入出金明細',
     accountTypes: ['bank'],
     accountName: /三井住友|smbc/i,
-    test: (h) => hasCell(h, /^年月日$/) && hasCell(h, /お引出し/) && hasCell(h, /お取り?扱い?内容/),
+    test: (_first, header) => header[0] === '年月日' && hasCell(header, /^お引出し$/),
   },
   {
     id: 'shinsei',
     name: 'SBI新生銀行の入出金明細',
     accountTypes: ['bank'],
     accountName: /新生/,
-    test: (h) => hasCell(h, /^照会番号$/) && hasCell(h, /お預り金額/),
+    test: (_first, header) => header[0] === '取引日' && header[1] === '摘要' && hasCell(header, /^出金金額$/),
+  },
+  {
+    id: 'paypay',
+    name: 'PayPay の取引履歴',
+    accountTypes: ['other'],
+    accountName: /paypay|ペイペイ/i,
+    test: (_first, header) => header[0] === '取引日' && hasCell(header, /^取引番号$/),
+  },
+  {
+    id: 'paypay-bank',
+    name: 'PayPay銀行の入出金明細',
+    accountTypes: ['bank'],
+    accountName: /paypay|ペイペイ|ジャパンネット/i,
+    test: (_first, header) => hasCell(header, /^操作日\(年\)$/),
   },
   {
     id: 'bank',
     name: '銀行の入出金明細',
     accountTypes: ['bank'],
     accountName: /$^/,
-    test: (h) => hasCell(h, /残高/) && (hasCell(h, /出金|引出|支払/) || hasCell(h, /入出金/)),
+    test: (_first, header) =>
+      hasCell(header, /残高/) && (hasCell(header, /出金|引出|支払/) || hasCell(header, /入出金/)),
   },
   {
     id: 'card',
     name: 'クレジットカードの利用明細',
     accountTypes: ['credit'],
     accountName: /$^/,
-    test: (h) => hasCell(h, /利用日/) && hasCell(h, /利用金額|ご利用金額/),
+    test: (_first, header) => hasCell(header, /利用日/) && hasCell(header, /利用金額/),
   },
 ];
 
-/** CSV の形式（見出しから見分ける。わからなければ null） */
+/** CSV の形式（1 行目と見出しから見分ける。わからなければ null） */
 export function detectFormat(rows: string[][], mapping: ColumnMapping): CsvFormat | null {
-  if (mapping.headerRow < 0) return null;
-  const header = (rows[mapping.headerRow] ?? []).map(halfWidth);
-  return CSV_FORMATS.find((f) => f.test(header)) ?? null;
+  const cells = (row: string[] | undefined) => (row ?? []).map((c) => normalize(c));
+  const header = mapping.headerRow >= 0 ? cells(rows[mapping.headerRow]).map((c) => c.replace(/\s/g, '')) : [];
+  const first = cells(rows[0]);
+  return CSV_FORMATS.find((f) => f.test(first, header)) ?? null;
 }
 
 /** その形式の明細を取り込む口座（名前が合う口座が 1 つ、または種類が合う口座が 1 つだけのとき） */
@@ -303,7 +323,31 @@ export function guessAccount(format: CsvFormat, accounts: Account[]): Account | 
   const named = candidates.filter((a) => format.accountName.test(normalize(a.name)) || format.accountName.test(a.name));
   // PayPay と PayPay銀行のように名前が似ているときは、種類で分ける
   if (named.length === 1) return named[0];
+  // 「SBI新生銀行」と「SBI新生 円定期」のようなときは、定期・積立でない口座
+  const ordinary = named.filter((a) => !/定期|積立/.test(a.name));
+  if (ordinary.length === 1) return ordinary[0];
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+/**
+ * 明細に書かれた合計・請求額（読み漏れの確認用）。
+ * セゾン：見出しの前の「今回ご請求額」、Olive：最後の行（日付が空で金額だけ）。
+ */
+export function statementTotal(rows: string[][], mapping: ColumnMapping): number | null {
+  for (const row of rows.slice(0, Math.max(0, mapping.headerRow))) {
+    if (/今回ご請求額|ご請求金額/.test(normalize(row[0] ?? ''))) {
+      const value = parseMoneyCell(row[1] ?? '');
+      if (value !== null) return value;
+    }
+  }
+  if (mapping.headerRow < 0 && mapping.date !== null) {
+    const last = rows[rows.length - 1];
+    if (last && parseDateCell(last[mapping.date] ?? '') === null) {
+      const values = last.map((c) => parseMoneyCell(c)).filter((v): v is number => v !== null);
+      if (values.length > 0) return values[values.length - 1];
+    }
+  }
+  return null;
 }
 
 /** 画面に出す列の名前（見出しがなければ「列1」…と 1 行目の中身） */
@@ -332,11 +376,17 @@ export interface StatementRow {
   counterparty?: string;
   /** 取引方法（PayPay の「PayPay残高」「クレジット VISA 1234」「PayPayポイント」など） */
   method?: string;
+  /**
+   * 二重に取り込まないための目印。PayPay は取引番号＋向き、残高のある銀行は日付・金額・向き・内容・残高、
+   * カードは日付・金額・向き・内容と、同じ組み合わせの何件目か
+   */
+  key?: string;
 }
 
 export function readStatement(rows: string[][], mapping: ColumnMapping, accountType: Account['type']): StatementRow[] {
   if (mapping.date === null) return [];
   const result: StatementRow[] = [];
+  const seen = new Map<string, number>();
   for (let line = mapping.headerRow + 1; line < rows.length; line++) {
     const cells = rows[line];
     const date = mapping.dateParts
@@ -359,13 +409,27 @@ export function readStatement(rows: string[][], mapping: ColumnMapping, accountT
       if (value !== null) signed = accountType === 'credit' ? -value : value;
     }
     if (!signed) continue;
+    const description = mapping.description !== null ? (cells[mapping.description] ?? '') : '';
+    const balance = mapping.balance !== null ? parseMoneyCell(cells[mapping.balance] ?? '') : null;
+    const direction = signed < 0 ? 'out' : 'in';
+    const ref = mapping.ref != null ? (cells[mapping.ref] ?? '').trim() : '';
+    let key: string;
+    if (ref && ref !== '-') {
+      key = `ref:${ref}:${direction}`;
+    } else {
+      const base = `${date}:${Math.abs(signed)}:${direction}:${normalize(description)}${balance !== null ? `:${balance}` : ''}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      key = `${base}#${n}`;
+    }
     result.push({
       line,
       date,
-      description: mapping.description !== null ? (cells[mapping.description] ?? '') : '',
+      description,
       amount: Math.abs(signed),
-      direction: signed < 0 ? 'out' : 'in',
-      balance: mapping.balance !== null ? parseMoneyCell(cells[mapping.balance] ?? '') : null,
+      direction,
+      balance,
+      key,
       counterparty: mapping.counterparty !== null ? (cells[mapping.counterparty] ?? '') : '',
       method: mapping.method !== null ? (cells[mapping.method] ?? '') : '',
     });
@@ -421,9 +485,14 @@ export function findDuplicate(
 /** 照合で許す日付のずれ（日） */
 export const MATCH_TOLERANCE_DAYS = 3;
 
+/** 取り込んだ取引に付ける、二重に取り込まないための目印（口座ごと） */
+export function importKeyOf(accountId: string, row: StatementRow): string | null {
+  return row.key ? `${accountId}|${row.key}` : null;
+}
+
 /**
  * 明細の各行を、アプリの記録と突き合わせる（1 つの取引は 1 行にだけ当てる）。
- * まず同じ日付どうし、次に ±3 日までのずれで当てる。行番号 → 当たった取引。
+ * まず前に取り込んだときの目印（取引番号など）、次に同じ日付どうし、最後に ±3 日までのずれで当てる。行番号 → 当たった取引。
  */
 export function matchStatement(
   rows: StatementRow[],
@@ -432,10 +501,24 @@ export function matchStatement(
 ): Map<number, Transaction> {
   const matched = new Map<number, Transaction>();
   const used = new Set<string>();
+  const byKey = new Map(transactions.filter((t) => t.importKey).map((t) => [t.importKey!, t]));
+  for (const row of rows) {
+    const key = importKeyOf(accountId, row);
+    const hit = key ? byKey.get(key) : undefined;
+    if (!hit || used.has(hit.id)) continue;
+    matched.set(row.line, hit);
+    used.add(hit.id);
+  }
   for (const tolerance of [0, MATCH_TOLERANCE_DAYS]) {
     for (const row of rows) {
       if (matched.has(row.line)) continue;
-      const hit = findDuplicate(row, accountId, transactions, used, tolerance);
+      // この口座の明細から前に取り込んだ別の行（目印が違う）には当てない。
+      // ほかの口座の明細から入った記録（PayPay の明細から入れたカードの支出、まとめた資金移動など）には当てる
+      const own = `${accountId}|`;
+      const candidates = transactions.filter(
+        (t) => !t.importKey || !t.importKey.startsWith(own) || t.importKey === importKeyOf(accountId, row),
+      );
+      const hit = findDuplicate(row, accountId, candidates, used, tolerance);
       if (!hit) continue;
       matched.set(row.line, hit);
       used.add(hit.id);
@@ -461,14 +544,26 @@ export function unmatchedRecords(
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-const ATM = /ATM|ＡＴＭ|カードシュッキン|カード出金|引出|ヒキダシ|ｶｰﾄﾞ/i;
-const SALARY = /給与|給料|賞与|キュウヨ|ｷｭｳﾖ|ショウヨ|SALARY/i;
+const ATM = /ATM|カードシュッキン|カード出金|引出|ヒキダシ|^カード /i;
+const ATM_DEPOSIT = /ATM.*入金|現金入金|カード入金/;
+const SALARY = /給与|給料|賞与|キュウヨ|ショウヨ|SALARY/i;
 /** 内容が「支払い」だけのときは、相手（店名）だけをメモにする */
 const PAYMENT_WORDS = /^(支払い?|お支払い?|利用|ご利用|お買い?物|購入)$/;
 const CARD_METHOD = /クレジット|VISA|Master|JCB|AMEX|American|Diners|カード|あと払い/i;
 const POINT_METHOD = /ポイント/;
 const CHARGE = /チャージ/;
 const CARD_BILL = /カード請求|カードの請求|カード利用代金/;
+const FEE = /手数料/;
+const TAX = /^(国税|地方税|住民税|所得税)$/;
+const INTEREST = /利息/;
+const TIME_DEPOSIT = /満期|定期/;
+/** 銀行の明細に出るカード会社の引き落とし（内容 → カードの口座の名前） */
+const CARD_DEBITS: { text: RegExp; card: RegExp }[] = [
+  { text: /^セゾン$/, card: /セゾン|saison/i },
+  { text: /^ミツイスミトモカ[ーｰ-]?ド/, card: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i },
+];
+/** 2 つの口座の間のお金の動き（自分あての送金・チャージ・振替）らしい内容 */
+const TRANSFER_HINT = /ことら|^CT |振込|振替|送金|チャージ|paypay/i;
 
 /** 名前の比べ方をそろえる（全角・半角、大文字・小文字、空白） */
 function normalize(s: string): string {
@@ -476,20 +571,39 @@ function normalize(s: string): string {
 }
 
 /**
- * 明細の行のメモ：内容と相手（PayPay の「取引内容」と「取引先」）を合わせる。
- * 「送った金額」＋「山田」→「送った：山田」、「支払い」＋「セブン-イレブン」→「セブン-イレブン」
+ * 明細の文字を読みやすくそろえる：全角英数・半角カナ（NFKC）、長音の揺れ（― ‐ → ー）、空白。
+ * カード会社の明細はカタカナの後ろの長音を「-」で書くので「ー」に直す（cardStyle）。
  */
-export function rowMemo(row: Pick<StatementRow, 'description' | 'counterparty'>): string {
-  const description = row.description.trim();
-  const who = (row.counterparty ?? '').trim();
+export function cleanText(text: string, cardStyle = false): string {
+  let t = text
+    .normalize('NFKC')
+    .replace(/[―‐‑–—]/g, 'ー')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cardStyle) t = t.replace(/([ァ-ヶー])-/g, '$1ー');
+  return t;
+}
+
+/**
+ * 明細の行のメモ。
+ * - 内容と相手（PayPay の「取引内容」と「取引先」）を合わせる：「送った金額」＋「山田」→「送った：山田」、「支払い」＋店名 → 店名
+ * - QUICPay の「QP/」、Olive デビットの「V123456 店名／iD」（店名なしは「デビット払い」）、振込の相手先の末尾の番号を外す
+ */
+export function rowMemo(row: Pick<StatementRow, 'description' | 'counterparty'>, accountType?: AccountType): string {
+  let description = cleanText(row.description, accountType === 'credit').replace(/^QP\//i, '');
+  const debit = description.match(/^V\d{4,}(?: (.+?))?(?: ?\/ ?iD)?$/i);
+  if (debit) description = debit[1]?.trim() || 'デビット払い';
+  description = description.replace(/^(振込 .*?\D)\d{5,}$/, '$1');
+  const who = cleanText(row.counterparty ?? '');
   if (!who) return description;
   if (!description || PAYMENT_WORDS.test(description)) return who;
   return `${description.replace(/金額$/, '')}：${who}`;
 }
 
-/** 内容と相手の文字（カテゴリの推測用） */
-function rowText(row: StatementRow): string {
-  return [row.description, row.counterparty ?? ''].filter(Boolean).join(' ');
+/** 内容と相手の文字（カテゴリの推測用。そろえる前とそろえたあとの両方） */
+function rowText(row: StatementRow, accountType?: AccountType): string {
+  const raw = [row.description, row.counterparty ?? ''].filter(Boolean).join(' ');
+  return `${raw} ${rowMemo(row, accountType)}`;
 }
 
 interface SuggestContext {
@@ -511,6 +625,11 @@ export function findCardAccount(text: string, ctx: SuggestContext): Account | nu
   const t = normalize(text);
   const byName = cards.find((a) => t.includes(normalize(a.name)));
   if (byName) return byName;
+  // PayPay の明細の「クレジット VISA」は PayPay カード
+  if (/クレジット/.test(text)) {
+    const paypayCard = cards.find((a) => /paypay|ペイペイ/i.test(normalize(a.name)));
+    if (paypayCard) return paypayCard;
+  }
   return cards.length === 1 ? cards[0] : null;
 }
 
@@ -519,6 +638,21 @@ function findChargeSource(text: string, account: Account, ctx: SuggestContext): 
   const banks = ctx.accounts.filter((a) => a.type === 'bank' && !a.archived && a.id !== account.id);
   const t = normalize(text);
   return banks.find((a) => t.includes(normalize(a.name))) ?? banks[0] ?? null;
+}
+
+/** 名前が合う口座（その口座以外） */
+function accountNamed(ctx: SuggestContext, types: AccountType[], name: RegExp, except: string): Account | null {
+  return (
+    ctx.accounts.find(
+      (a) =>
+        !a.archived && a.id !== except && types.includes(a.type) && (name.test(a.name) || name.test(normalize(a.name))),
+    ) ?? null
+  );
+}
+
+/** 名前が合うカテゴリ（「手数料」など、自分で作ったカテゴリも使う） */
+function categoryNamed(ctx: SuggestContext, kind: 'expense' | 'income', name: RegExp): string | null {
+  return ctx.categories.find((c) => c.kind === kind && name.test(c.name))?.id ?? null;
 }
 
 export type SkipReason = 'card' | 'point' | 'charge';
@@ -541,31 +675,57 @@ export function skipReason(row: StatementRow, account: Account): SkipReason | nu
 
 /** 明細の 1 行から、取り込む取引の最初の案を作る（画面で変えられる） */
 export function suggestTransaction(row: StatementRow, account: Account, ctx: SuggestContext): TransactionInput {
-  const text = rowText(row);
+  const text = rowText(row, account.type);
+  const clean = cleanText(row.description);
   const base = {
     amount: row.amount,
     accountId: account.id,
     toAccountId: null,
     paymentMethodId: null,
     date: row.date,
-    memo: rowMemo(row),
+    memo: rowMemo(row, account.type),
+    importKey: importKeyOf(account.id, row),
   };
+  const transferTo = (to: Account) => ({ ...base, kind: 'transfer' as const, categoryId: null, toAccountId: to.id });
+  const transferFrom = (from: Account) => ({
+    ...base,
+    kind: 'transfer' as const,
+    categoryId: null,
+    accountId: from.id,
+    toAccountId: account.id,
+  });
+  const cash = ctx.accounts.find((a) => a.type === 'cash' && !a.archived && a.id !== account.id) ?? null;
+
   if (row.direction === 'out') {
-    // カードで払った分は、そのカードの支出にする（最初は取り込まない）
+    // カードで払った分は、そのカードの支出にする
     if (skipReason(row, account) === 'card') {
       const card = findCardAccount(row.method ?? '', ctx);
-      if (card) return suggestTransaction(row, card, ctx);
+      if (card) return { ...suggestTransaction(row, card, ctx), importKey: importKeyOf(account.id, row) };
     }
-    const cash = ctx.accounts.find((a) => a.type === 'cash' && !a.archived && a.id !== account.id);
-    // 銀行の ATM 引き出しは、財布への資金移動
-    if (account.type !== 'credit' && cash && ATM.test(row.description)) {
-      return { ...base, kind: 'transfer', categoryId: null, toAccountId: cash.id };
+    if (account.type !== 'credit') {
+      // ATM での引き出しは、財布への資金移動（ATM の手数料は除く）
+      if (cash && !FEE.test(clean) && (ATM.test(clean) || ATM.test(row.description))) return transferTo(cash);
+      // カード会社の引き落とし・カードの請求の支払いは、カードへの資金移動
+      for (const debit of CARD_DEBITS) {
+        if (!debit.text.test(clean)) continue;
+        const card = accountNamed(ctx, ['credit'], debit.card, account.id);
+        if (card) return transferTo(card);
+      }
+      if (CARD_BILL.test(text)) {
+        const card = findCardAccount(text, ctx);
+        if (card) return transferTo(card);
+      }
+      // 銀行の明細の「PayPay」は PayPay へのチャージ
+      if (account.type === 'bank' && /^paypay$/i.test(clean)) {
+        const paypay = accountNamed(ctx, ['other', 'cash'], /paypay|ペイペイ/i, account.id);
+        if (paypay) return transferTo(paypay);
+      }
     }
-    // カードの請求の支払いは、カードへの資金移動
-    if (account.type !== 'credit' && CARD_BILL.test(text)) {
-      const card = findCardAccount(text, ctx);
-      if (card) return { ...base, kind: 'transfer', categoryId: null, toAccountId: card.id };
-    }
+    const fixedCategory = FEE.test(clean)
+      ? (categoryNamed(ctx, 'expense', /手数料/) ?? 'other-expense')
+      : TAX.test(clean)
+        ? (categoryNamed(ctx, 'expense', /税/) ?? 'other-expense')
+        : null;
     // 店名からわからなければ「あとで記入」（あとでまとめて記入できる）
     const fallback =
       ctx.categories.find((c) => c.id === UNFILLED_CATEGORY_ID) ??
@@ -575,25 +735,112 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
     return {
       ...base,
       kind: 'expense',
-      categoryId: guessCategoryId(text, ctx.categories) ?? fallback?.id ?? null,
+      categoryId:
+        (fixedCategory && ctx.categories.some((c) => c.id === fixedCategory) ? fixedCategory : null) ??
+        guessCategoryId(text, ctx.categories) ??
+        fallback?.id ??
+        null,
     };
   }
-  // 電子マネー（PayPay など）へのチャージは、銀行からの資金移動
+
   if (account.type !== 'bank' && account.type !== 'credit' && CHARGE.test(row.description)) {
+    // 電子マネー（PayPay など）へのチャージは、銀行からの資金移動
     const source = findChargeSource(`${row.method ?? ''} ${row.counterparty ?? ''}`, account, ctx);
-    if (source) return { ...base, kind: 'transfer', categoryId: null, accountId: source.id, toAccountId: account.id };
+    if (source) return transferFrom(source);
+  }
+  if (account.type !== 'credit') {
+    // ATM での入金は、財布からの資金移動
+    if (cash && ATM_DEPOSIT.test(clean)) return transferFrom(cash);
+    // 定期預金の満期・解約は、定期預金からの資金移動
+    if (TIME_DEPOSIT.test(clean)) {
+      const deposit = accountNamed(ctx, ['bank', 'securities', 'other'], /定期/, account.id);
+      if (deposit) return transferFrom(deposit);
+    }
   }
   const income = ctx.categories.filter((c) => c.kind === 'income');
-  const salary = SALARY.test(text) ? income.find((c) => c.id === 'salary') : null;
+  const has = (id: string | null) => (id && income.some((c) => c.id === id) ? id : null);
+  const fixedCategory = SALARY.test(text)
+    ? has('salary')
+    : INTEREST.test(clean)
+      ? (has(categoryNamed(ctx, 'income', /利息/)) ?? has('other-income'))
+      : FEE.test(clean)
+        ? has('other-income')
+        : null;
   return {
     ...base,
+    memo: FEE.test(clean) ? `${base.memo}（返金）` : base.memo,
     kind: 'income',
-    categoryId:
-      salary?.id ??
-      income.find((c) => c.id === UNFILLED_INCOME_CATEGORY_ID)?.id ??
-      income.find((c) => c.id === 'other-income')?.id ??
-      income[0]?.id ??
-      null,
+    categoryId: fixedCategory ?? has(UNFILLED_INCOME_CATEGORY_ID) ?? has('other-income') ?? income[0]?.id ?? null,
+  };
+}
+
+/**
+ * 明細の行と同じお金の、ほかの口座の記録。
+ * - merge：2 つの明細に同じお金が出るもの（自分あてのことら送金・チャージなど）。ほかの口座の明細から支出・収入として
+ *   取り込んだ記録があれば、その 2 つの口座の間の資金移動 1 件にまとめる
+ * - relink：レシートなどで財布の支出として記録したもの。明細の口座に付け替える
+ * どちらも金額が同じで、日付が 3 日以内のもの。
+ */
+export interface LinkedRecord {
+  tx: Transaction;
+  mode: 'merge' | 'relink';
+}
+
+export function findLinked(
+  row: StatementRow,
+  account: Account,
+  transactions: Transaction[],
+  accounts: Account[],
+  used: Set<string>,
+): LinkedRecord | null {
+  const typeOf = (id: string | null) => accounts.find((a) => a.id === id)?.type;
+  const near = (t: Transaction) =>
+    !used.has(t.id) &&
+    !t.auto &&
+    !t.advance &&
+    !t.reimbursement &&
+    t.amount === row.amount &&
+    t.accountId !== account.id &&
+    t.toAccountId !== account.id &&
+    daysBetween(t.date, row.date) <= MATCH_TOLERANCE_DAYS;
+  const clean = cleanText(row.description);
+  if (account.type !== 'credit' && TRANSFER_HINT.test(clean)) {
+    const other = transactions.find(
+      (t) =>
+        near(t) &&
+        t.kind === (row.direction === 'in' ? 'expense' : 'income') &&
+        ['bank', 'other', 'cash'].includes(typeOf(t.accountId) ?? '') &&
+        TRANSFER_HINT.test(cleanText(t.memo)),
+    );
+    if (other) return { tx: other, mode: 'merge' };
+  }
+  if (row.direction === 'out') {
+    const receipt = transactions.find(
+      (t) => near(t) && t.kind === 'expense' && !t.importKey && typeOf(t.accountId) === 'cash',
+    );
+    if (receipt) return { tx: receipt, mode: 'relink' };
+  }
+  return null;
+}
+
+/**
+ * ほかの口座の記録とまとめるときの資金移動。
+ * 日付はお金が出た側の日にする（出た側の残高の基準日より後にならないように。入った側は着いた日がそれより後になる）。
+ */
+export function mergedTransfer(
+  input: TransactionInput,
+  row: StatementRow,
+  account: Account,
+  other: Transaction,
+): TransactionInput {
+  return {
+    ...input,
+    date: row.direction === 'out' ? row.date : other.date,
+    kind: 'transfer',
+    categoryId: null,
+    paymentMethodId: null,
+    accountId: row.direction === 'out' ? account.id : other.accountId,
+    toAccountId: row.direction === 'out' ? other.accountId : account.id,
   };
 }
 
@@ -640,7 +887,7 @@ export function recordFixes(
       const card = reason === 'card' && tx.kind === 'expense' ? findCardAccount(row.method ?? '', ctx) : null;
       fixes.push(
         card
-          ? { tx, row, action: 'move', patch: { accountId: card.id, memo: rowMemo(row) || tx.memo } }
+          ? { tx, row, action: 'move', patch: { accountId: card.id, memo: rowMemo(row, account.type) || tx.memo } }
           : { tx, row, action: 'remove', patch: {} },
       );
       continue;
@@ -649,11 +896,12 @@ export function recordFixes(
     if (!tx || tx.auto || used.has(tx.id)) continue;
     const memo = (tx.memo ?? '').trim();
     const fromOldImport = memo === row.description.trim();
-    const next = rowMemo(row);
+    const next = rowMemo(row, account.type);
     if (!next || next === memo || (memo !== '' && !fromOldImport)) continue;
     const patch: Partial<TransactionInput> = { memo: next };
+    if (!tx.importKey) patch.importKey = importKeyOf(account.id, row);
     if (tx.kind === 'expense' && (tx.categoryId === UNKNOWN_CATEGORY_ID || tx.categoryId === null)) {
-      const guessed = guessCategoryId(rowText(row), ctx.categories);
+      const guessed = guessCategoryId(rowText(row, account.type), ctx.categories);
       if (guessed) patch.categoryId = guessed;
       else if (has(UNFILLED_CATEGORY_ID)) patch.categoryId = UNFILLED_CATEGORY_ID;
     } else if (tx.kind === 'income' && tx.categoryId === 'other-income' && has(UNFILLED_INCOME_CATEGORY_ID)) {

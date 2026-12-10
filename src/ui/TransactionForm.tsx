@@ -187,6 +187,8 @@ export function TransactionForm({
           : ''),
       // 自動で作った振替（カードの引き落とし）は、直しても印を残す（同じ月の分を二重に作らないため）
       ...(before?.auto ? { auto: before.auto } : {}),
+      // 明細から取り込んだ記録は、直しても目印を残す（もう一度取り込んだときに二重にしないため）
+      ...(before?.importKey ? { importKey: before.importKey } : {}),
       advance: keepAdvance
         ? {
             people: advancePeople,
