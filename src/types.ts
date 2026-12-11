@@ -112,6 +112,11 @@ export interface Transaction {
   importKey?: string | null;
   /** 定期の支払い（サブスク）として記録した支出：どの定期の支払いの、いつの支払日の分か */
   recurring?: { subscriptionId: string; dueDate: string } | null;
+  /**
+   * 特別な支出・収入（講座の支払い・旅行・引っ越しなど、毎月の生活とは別のお金）。
+   * 口座の残高・総資産には入るが、普段の収支（カテゴリ別・予算・月ごとの支出）には入れない
+   */
+  special?: boolean;
   createdAt: number;
 }
 
@@ -185,6 +190,8 @@ export interface AppSettings {
   defaultPaymentMethodId: string | null;
   /** ホームの「やること」で「不要」にした登録の警告 */
   dismissedTaskIds: string[];
+  /** 明細の取り込みで「特別な支出・収入」の候補にする金額（これ以上。古いデータには無い） */
+  specialThreshold?: number;
 }
 
 export const TOTAL_BUDGET_ID = 'total';

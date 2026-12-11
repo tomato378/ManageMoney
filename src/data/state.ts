@@ -8,7 +8,7 @@ import {
   statementPeriod,
   type StatementPeriod,
 } from '@/lib/cardBilling';
-import { addDays, monthOf } from '@/lib/date';
+import { addDays, addMonths, monthOf, monthRange } from '@/lib/date';
 import { DEFAULT_ACCOUNT, DEFAULT_CATEGORIES, DEFAULT_PAYMENT_METHOD, DEFAULT_SETTINGS } from '@/lib/defaults';
 import { dueDateInMonth, dueDatesBetween, lastDueDateOnOrBefore } from '@/lib/subscription';
 import {
@@ -82,6 +82,30 @@ export function expectedBalanceAt(data: AppData, accountId: string, date: string
   if (!account) return 0;
   const asOf = withAsOf(data, accountId, date, time);
   return account.balance - laterDelta(asOf, accountId);
+}
+
+export interface AssetPoint {
+  /** YYYY-MM */
+  month: string;
+  /** その月の終わり（今月は今日）の総資産 */
+  total: number;
+}
+
+/**
+ * 総資産の推移：月の終わりごとの総資産（今の残高から、それより後の取引を戻して計算する）。
+ * 特別な支出・収入も、資金移動も、口座の残高と同じように入る
+ */
+export function assetTrend(data: AppData, todayDate: string, months = 12): AssetPoint[] {
+  const thisMonth = monthOf(todayDate);
+  const accounts = data.accounts.filter((a) => !a.archived);
+  const result: AssetPoint[] = [];
+  for (let i = months - 1; i >= 0; i--) {
+    const month = addMonths(thisMonth, -i);
+    const date = month === thisMonth ? todayDate : addDays(monthRange(month).end, -1);
+    const total = accounts.reduce((sum, a) => sum + expectedBalanceAt(data, a.id, date, null), 0);
+    result.push({ month, total });
+  }
+  return result;
 }
 
 function withAsOf(data: AppData, accountId: string, date: string, time: number | null): AppData {

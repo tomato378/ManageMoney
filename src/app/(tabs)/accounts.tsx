@@ -9,6 +9,7 @@ import { balanceCheckReason } from '@/lib/tasks';
 import { formatYen } from '@/lib/money';
 import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
+import { AssetTrendCard } from '@/ui/AssetTrend';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
@@ -31,6 +32,8 @@ export default function AccountsScreen() {
           <Text style={styles.label}>総資産</Text>
           <Amount value={totalAssets(accounts)} size={28} />
         </Card>
+
+        {accounts.length > 0 ? <AssetTrendCard /> : null}
 
         {accounts.length === 0 ? <Empty message="右下の＋から口座を追加しましょう" /> : null}
 

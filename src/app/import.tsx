@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
-import { importTransactions } from '@/data/repo';
+import { importTransactions, saveAccount } from '@/data/repo';
 import * as state from '@/data/state';
 import {
   columnLabels,
@@ -37,7 +37,7 @@ import {
 } from '@/lib/csvImport';
 import { reimbursedAdvanceIds } from '@/lib/advance';
 import { formatDate } from '@/lib/date';
-import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
+import { DEFAULT_SPECIAL_THRESHOLD, isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Account, Transaction, TransactionInput, TransactionKind } from '@/types';
 import { Button, Card, Chip, ChipRow, Empty, Field, Screen, Segmented, SectionTitle, TextLink } from '@/ui/components';
@@ -114,6 +114,14 @@ export default function ImportScreen() {
     }
   }
 
+  /** クレジットカードの口座を作って、取り込む口座にする（カードの明細を取り込みたいのに、カードの口座が無いとき） */
+  function createCardAccount(name: string) {
+    const id = state.newId();
+    const sortOrder = Math.max(0, ...accounts.map((a) => a.sortOrder)) + 1;
+    saveAccount({ id, name, type: 'credit', balance: 0, sortOrder, archived: false });
+    chooseAccount(id);
+  }
+
   function chooseAccount(id: string) {
     setAccountId(id);
     setEdits({});
@@ -131,9 +139,15 @@ export default function ImportScreen() {
   // 選んだ口座と CSV の形式が合わなそうなとき、合う口座
   const suggestedAccount = format && account ? guessAccount(format, targets) : null;
   const otherAccount = suggestedAccount && suggestedAccount.id !== account?.id ? suggestedAccount : null;
+  // カードの明細なのに、取り込めるカードの口座が無い（または銀行を選んでいる）とき：その場でカードの口座を作れる
+  const hasCard = targets.some((a) => a.type === 'credit');
+  const cardFormat = format?.accountTypes.includes('credit') ? format : null;
+  const needCard = !!cardFormat && !otherAccount && account?.type !== 'credit' && !suggestedAccount;
+  const newCardName = cardFormat?.newAccountName ?? 'クレジットカード';
 
   // アプリの記録と突き合わせ（同じ金額・向き、日付は ±3 日まで。1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
   const matched = account ? matchStatement(statement, account.id, transactions) : new Map();
+  const specialThreshold = data.settings.specialThreshold ?? DEFAULT_SPECIAL_THRESHOLD;
   // 銀行の明細のクレジット支払いで、アプリにまだ無いカードの口座（取り込むときに作る）
   const newCards = account ? missingCardAccounts(statement, account, accounts) : [];
   const ctx = { accounts: [...accounts, ...newCards], categories, paymentMethods };
@@ -233,6 +247,14 @@ export default function ImportScreen() {
   // 取り込む行で使う、新しく作るカードの口座
   const usedNewCards = newCards.filter((card) =>
     created.some((c) => c.input.toAccountId === card.id || c.input.accountId === card.id),
+  );
+  // 特別な支出・収入の候補（大きい額の支出・収入）
+  const bigRows = selected.filter(
+    (c) =>
+      !c.link &&
+      (c.input.kind === 'expense' || c.input.kind === 'income') &&
+      !c.input.reimbursement &&
+      (c.input.special || c.row.amount >= specialThreshold),
   );
   const cardPayments = created.filter(
     (c) =>
@@ -377,6 +399,28 @@ export default function ImportScreen() {
               title={showColumns ? '列の設定を閉じる' : '読み取りがおかしいとき'}
               onPress={() => setShowColumns(!showColumns)}
             />
+          </View>
+        ) : null}
+        {needCard ? (
+          <View style={styles.extra}>
+            <Text style={styles.warn}>
+              {`この CSV は${cardFormat!.name}のようです。${hasCard ? 'どのカードの明細か、上で選ぶか' : 'カードの明細は、クレジットカードの口座に取り込みます。'}「${newCardName}」の口座を作って取り込めます。`}
+            </Text>
+            <ChipRow>
+              <Chip
+                label={`「${newCardName}」の口座を作って取り込む`}
+                selected={false}
+                onPress={() => createCardAccount(newCardName)}
+              />
+            </ChipRow>
+          </View>
+        ) : null}
+        {!hasCard && !needCard ? (
+          <View style={styles.rowMain}>
+            <Text style={[styles.hint, styles.flex]}>
+              クレジットカードの明細を取り込むときは、先にカードの口座が要ります。
+            </Text>
+            <TextLink title="＋ カードの口座を作る" onPress={() => createCardAccount('クレジットカード')} />
           </View>
         ) : null}
         {otherAccount ? (
@@ -536,6 +580,14 @@ export default function ImportScreen() {
               ) : null}
             </View>
           ) : null}
+          {bigRows.length > 0 ? (
+            <Text style={styles.hint}>
+              {`${formatYen(specialThreshold)} 以上の${bigRows.some((c) => c.input.kind === 'income') ? '支出・収入' : '支出'}が ${bigRows.length} 件あります。講座・旅行・引っ越しなど毎月の生活とは別のお金なら、その行の「特別にする」を押してください（口座の残高と総資産には入り、普段の収支には入れません）。`}
+              {bigRows.some((c) => c.input.special)
+                ? `今は ${bigRows.filter((c) => c.input.special).length} 件を特別にしています。`
+                : ''}
+            </Text>
+          ) : null}
           {cardPayments.length > 0 ? (
             <Text style={styles.hint}>
               {`クレジット支払い ${cardPayments.length} 件（${formatYen(cardPayments.reduce((sum, c) => sum + c.row.amount, 0))}）は、収支には入れず、${account.name}からカードへの支払いとして記録します。使った内容は、カードの明細を取り込むと 1 件ずつ支出になります。`}
@@ -665,6 +717,7 @@ export default function ImportScreen() {
               candidate={c}
               account={c.own}
               extraAccounts={newCards}
+              specialThreshold={specialThreshold}
               expanded={expanded === c.row.line}
               onToggle={() => edit(c.row.line, { include: !c.include })}
               onExpand={() => setExpanded(expanded === c.row.line ? null : c.row.line)}
@@ -765,9 +818,12 @@ function CandidateRow({
   onExpand,
   onChange,
   extraAccounts,
+  specialThreshold,
 }: {
   candidate: Candidate;
   account: Account;
+  /** この額以上の支出・収入は「特別にする」を出す */
+  specialThreshold: number;
   /** 取り込むときに作るカードの口座 */
   extraAccounts: Account[];
   expanded: boolean;
@@ -796,7 +852,14 @@ function CandidateRow({
             ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
             : input.reimbursement
               ? `立替の回収（${reimbursedAdvanceIds(input).length} 件の立替）`
-              : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}${input.advance ? '・立替' : ''}`;
+              : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}${input.advance ? '・立替' : ''}${input.special ? '・特別' : ''}`;
+  // 大きい額の支出・収入は「特別な支出・収入」（普段の収支に入れない）にできる
+  const canBeSpecial =
+    include &&
+    !link &&
+    (input.kind === 'expense' || input.kind === 'income') &&
+    !input.reimbursement &&
+    (input.special || row.amount >= specialThreshold);
   const skipLabel =
     skip === 'card'
       ? 'カード払い・'
@@ -846,6 +909,12 @@ function CandidateRow({
           {skipLabel}
           {include ? plan : '取り込まない'}
         </Text>
+        {canBeSpecial ? (
+          <TextLink
+            title={input.special ? '普段に戻す' : '特別にする'}
+            onPress={() => onChange({ ...input, special: input.special ? undefined : true })}
+          />
+        ) : null}
         <TextLink title={include ? '外す' : '取り込む'} onPress={onToggle} />
         <TextLink title={expanded ? '閉じる' : '変更'} onPress={onExpand} />
       </View>

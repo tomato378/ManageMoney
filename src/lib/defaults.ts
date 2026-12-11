@@ -66,7 +66,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quickCategoryIds: ['food', 'daily', 'transport', 'hobby'],
   defaultPaymentMethodId: DEFAULT_PAYMENT_METHOD.id,
   dismissedTaskIds: [],
+  specialThreshold: 30000,
 };
+
+/** 明細の取り込みで「特別な支出・収入」の候補にする金額の既定値 */
+export const DEFAULT_SPECIAL_THRESHOLD = 30000;
 
 export const PAYMENT_METHOD_KINDS: { kind: PaymentMethodKind; label: string; icon: string }[] = [
   { kind: 'credit', label: 'クレジットカード', icon: 'card' },

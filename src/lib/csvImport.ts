@@ -245,6 +245,8 @@ export interface CsvFormat {
   /** この形式の口座の種類と、名前の手がかり */
   accountTypes: AccountType[];
   accountName: RegExp;
+  /** その口座が無いときに作る口座の名前（カードの明細） */
+  newAccountName?: string;
   /** 1 行目のセルと見出しの行のセル（NFKC・空白なし。見出しが無ければ空）で見分ける */
   test: (first: string[], header: string[]) => boolean;
 }
@@ -256,6 +258,7 @@ export const CSV_FORMATS: CsvFormat[] = [
     id: 'saison',
     name: 'セゾンカードの利用明細',
     accountTypes: ['credit'],
+    newAccountName: 'セゾンカード',
     accountName: /セゾン|saison/i,
     test: (first, header) => first[0] === 'カード名称' || hasCell(header, /^ご利用店名及び商品名$/),
   },
@@ -263,6 +266,7 @@ export const CSV_FORMATS: CsvFormat[] = [
     id: 'olive',
     name: 'Olive クレジット（三井住友カード）の利用明細',
     accountTypes: ['credit'],
+    newAccountName: 'Olive クレジット',
     accountName: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i,
     test: (first) => hasCell(first, /olive/i),
   },
@@ -306,6 +310,7 @@ export const CSV_FORMATS: CsvFormat[] = [
     id: 'card',
     name: 'クレジットカードの利用明細',
     accountTypes: ['credit'],
+    newAccountName: 'クレジットカード',
     accountName: /$^/,
     test: (_first, header) => hasCell(header, /利用日/) && hasCell(header, /利用金額/),
   },

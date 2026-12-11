@@ -45,6 +45,7 @@ export function TransactionRow({
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
     tx.auto ? '自動' : null,
     tx.recurring ? '定期' : null,
+    tx.special ? (tx.kind === 'income' ? '特別な収入' : '特別な支出') : null,
     tx.importKey ? '明細から' : null,
     recordOnly.length > 0
       ? tx.kind === 'transfer' && recordOnly.length === 1

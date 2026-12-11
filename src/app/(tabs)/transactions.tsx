@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { PieChart } from 'react-native-gifted-charts';
 
 import { useData, useMonthTransactions } from '@/data/DataProvider';
-import { cardPaymentTotals, expenseByCategory, summarizeTransactions } from '@/lib/calc';
+import { cardPaymentTotals, expenseByCategory, specialTotals, summarizeTransactions } from '@/lib/calc';
 import { addMonths, formatDate, formatMonth, monthOf } from '@/lib/date';
 import { isUnfilled } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -151,6 +151,9 @@ function MonthDetail({
   const summary = summarizeTransactions(txs);
   // その月のクレジット支払い（銀行からカードへ。収支には入れない）
   const cardTotals = cardPaymentTotals(txs, accounts);
+  // 特別な支出・収入（普段の収支とは別に出す）
+  const special = specialTotals(txs);
+  const hasSpecial = special.items.length > 0;
   const byCategory = expenseByCategory(txs);
   const pieData = byCategory.map((t) => {
     const category = categories.find((c) => c.id === t.categoryId);
@@ -176,11 +179,11 @@ function MonthDetail({
       <Card>
         <View style={styles.summaryRow}>
           <View style={styles.summaryItem}>
-            <Text style={styles.label}>収入</Text>
+            <Text style={styles.label}>{hasSpecial ? '普段の収入' : '収入'}</Text>
             <Amount value={summary.income} color={colors.income} />
           </View>
           <View style={styles.summaryItem}>
-            <Text style={styles.label}>支出</Text>
+            <Text style={styles.label}>{hasSpecial ? '普段の支出' : '支出'}</Text>
             <Amount value={summary.expense} color={colors.expense} />
           </View>
           <View style={styles.summaryItem}>
@@ -188,6 +191,32 @@ function MonthDetail({
             <Amount value={summary.net} />
           </View>
         </View>
+        {hasSpecial ? (
+          <View style={styles.special}>
+            {special.expense > 0 ? (
+              <Text style={styles.specialLine}>
+                {`特別な支出 ${formatYen(special.expense)}（${special.items
+                  .filter((t) => t.kind === 'expense')
+                  .map((t) => `${t.memo || '支出'} ${formatYen(t.amount)}`)
+                  .join('・')}）`}
+              </Text>
+            ) : null}
+            {special.income > 0 ? (
+              <Text style={styles.specialLine}>
+                {`特別な収入 ${formatYen(special.income)}（${special.items
+                  .filter((t) => t.kind === 'income')
+                  .map((t) => `${t.memo || '収入'} ${formatYen(t.amount)}`)
+                  .join('・')}）`}
+              </Text>
+            ) : null}
+            <Text style={styles.specialTotal}>
+              {`全部込みの差額 ${formatYen(summary.net + special.income - special.expense)}`}
+            </Text>
+            <Text style={styles.cardPayment}>
+              特別な支出・収入は口座の残高と総資産には入りますが、普段の収支・カテゴリの内訳・予算・月ごとの支出には入れていません。
+            </Text>
+          </View>
+        ) : null}
         {cardTotals.length > 0 ? (
           <Text style={styles.cardPayment}>
             {`クレジット支払い ${formatYen(cardTotals.reduce((sum, t) => sum + t.amount, 0))}（${cardTotals
@@ -301,6 +330,9 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   monthText: { fontSize: 17, fontWeight: '700', color: colors.text },
+  special: { marginTop: spacing.sm, gap: 2 },
+  specialLine: { fontSize: 13, color: colors.text, lineHeight: 19 },
+  specialTotal: { fontSize: 13, fontWeight: '600', color: colors.text },
   cardPayment: { marginTop: spacing.sm, fontSize: 12, color: colors.subText, lineHeight: 18 },
   summaryRow: { flexDirection: 'row' },
   summaryItem: { flex: 1, gap: 2 },

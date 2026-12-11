@@ -5,7 +5,14 @@ import { dismissCardPaymentNotice, useCardPaymentNotices } from '@/data/cardPaym
 import { dismissSubscriptionNotice, useSubscriptionNotices } from '@/data/subscriptions';
 import { useData } from '@/data/DataProvider';
 import { useReceiptInbox } from '@/data/receiptInbox';
-import { budgetStatuses, goalProgress, overallBudgetRemaining, summarizeTransactions, totalAssets } from '@/lib/calc';
+import {
+  budgetStatuses,
+  goalProgress,
+  overallBudgetRemaining,
+  specialTotals,
+  summarizeTransactions,
+  totalAssets,
+} from '@/lib/calc';
 import { formatPeriod } from '@/lib/cardBilling';
 import { formatMonth, today } from '@/lib/date';
 import { formatYen } from '@/lib/money';
@@ -18,6 +25,7 @@ import { colors, spacing } from '@/ui/theme';
 export default function HomeScreen() {
   const { accounts, categories, budgets, goals, settings, thisMonth, thisMonthTransactions } = useData();
   const summary = summarizeTransactions(thisMonthTransactions);
+  const special = specialTotals(thisMonthTransactions);
   const remaining = overallBudgetRemaining(budgets, thisMonthTransactions);
   const statuses = budgetStatuses(budgets, thisMonthTransactions).sort((a, b) => b.ratio - a.ratio);
   const recent = thisMonthTransactions.slice(0, 5);
@@ -127,6 +135,17 @@ export default function HomeScreen() {
             <SummaryItem label="支出" value={summary.expense} color={colors.expense} />
             <SummaryItem label="差額" value={summary.net} color={summary.net < 0 ? colors.expense : colors.text} />
           </View>
+          {special.items.length > 0 ? (
+            <Text style={styles.special}>
+              {[
+                special.expense > 0 ? `特別な支出 ${formatYen(special.expense)}` : null,
+                special.income > 0 ? `特別な収入 ${formatYen(special.income)}` : null,
+              ]
+                .filter(Boolean)
+                .join('・')}
+              は普段の収支とは別にしています（収支タブで見られます）
+            </Text>
+          ) : null}
           {remaining !== null ? (
             <Text style={[styles.remaining, remaining < 0 && { color: colors.danger }]}>
               {remaining < 0 ? `予算を ${formatYen(-remaining)} オーバー` : `今月あと ${formatYen(remaining)} 使えます`}
@@ -223,5 +242,6 @@ const styles = StyleSheet.create({
   summaryRow: { flexDirection: 'row' },
   summaryItem: { flex: 1, gap: 2 },
   summaryLabel: { fontSize: 12, color: colors.subText },
+  special: { marginTop: spacing.sm, fontSize: 12, color: colors.subText },
   remaining: { fontSize: 14, color: colors.income, fontWeight: '600', marginTop: spacing.xs },
 });

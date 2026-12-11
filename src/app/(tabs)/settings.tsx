@@ -3,6 +3,8 @@ import { StyleSheet, Text } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { updateSettings } from '@/data/repo';
+import { DEFAULT_SPECIAL_THRESHOLD } from '@/lib/defaults';
+import { formatYen } from '@/lib/money';
 import type { CategoryKind } from '@/types';
 import { BackupCard } from '@/ui/BackupCard';
 import { Button, Card, Chip, ChipRow, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
@@ -11,6 +13,8 @@ import { SyncCard } from '@/ui/SyncCard';
 import { colors } from '@/ui/theme';
 
 const MAX_QUICK_BUTTONS = 4;
+/** 「特別な支出・収入」の候補にする金額の選択肢 */
+const SPECIAL_THRESHOLDS = [10000, 20000, 30000, 50000, 100000];
 
 export default function SettingsScreen() {
   const { categories, paymentMethods, settings } = useData();
@@ -37,6 +41,19 @@ export default function SettingsScreen() {
           明細からダウンロードしたもの）から、取引をまとめて登録します。
         </Text>
         <Button title="明細 CSV を取り込む" variant="secondary" onPress={() => router.push('/import')} />
+        <Text style={styles.caption}>
+          この額以上の支出・収入は、取り込むときに「特別にする」（普段の収支に入れない）を出します。
+        </Text>
+        <ChipRow>
+          {SPECIAL_THRESHOLDS.map((amount) => (
+            <Chip
+              key={amount}
+              label={`${formatYen(amount)} 以上`}
+              selected={(settings.specialThreshold ?? DEFAULT_SPECIAL_THRESHOLD) === amount}
+              onPress={() => updateSettings({ specialThreshold: amount })}
+            />
+          ))}
+        </ChipRow>
       </Card>
       <BackupCard />
 

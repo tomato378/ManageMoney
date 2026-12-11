@@ -83,6 +83,8 @@ export function TransactionForm({
   const [afterCheck, setAfterCheck] = useState<boolean | null>(initial.afterBalanceCheck ?? null);
   // 立替（支出）：相手と回収予定額
   const [isAdvance, setIsAdvance] = useState(!!initial.advance);
+  // 特別な支出・収入（普段の収支に入れない）
+  const [special, setSpecial] = useState(!!initial.special);
   const [people, setPeople] = useState<{ name: string; expectedText: string }[]>(
     (initial.advance?.people ?? []).map((p) => ({ name: p.name, expectedText: p.expected ? String(p.expected) : '' })),
   );
@@ -183,7 +185,8 @@ export function TransactionForm({
       notify('回収の記録があるため、立替をやめられません', '先に回収の記録を削除してください。');
       return;
     }
-    if (keepAdvance && people.length === 0) {
+    // 相手なしで作った立替（明細から取り込んだ大学朝食など）は、相手なしのまま保存できる
+    if (keepAdvance && people.length === 0 && !(before?.advance && before.advance.people.length === 0)) {
       notify('立て替えた相手を追加してください', '名前を入れて「追加」を押します。');
       return;
     }
@@ -216,6 +219,7 @@ export function TransactionForm({
       ...(before?.importKey ? { importKey: before.importKey } : {}),
       // 定期の支払いの記録は、直しても印を残す（同じ支払日の分を二重に作らないため）
       ...(before?.recurring ? { recurring: before.recurring } : {}),
+      special: kind !== 'transfer' && !isReimbursement && special ? true : undefined,
       advance: keepAdvance
         ? {
             people: advancePeople,
@@ -509,6 +513,30 @@ export function TransactionForm({
       <Field label="メモ">
         <Input value={memo} onChangeText={setMemo} placeholder="任意" />
       </Field>
+
+      {kind !== 'transfer' && !isReimbursement ? (
+        <Field label={kind === 'expense' ? '普段の支出か' : '普段の収入か'}>
+          <ChipRow>
+            <Chip
+              label={kind === 'expense' ? '普段の支出' : '普段の収入'}
+              selected={!special}
+              onPress={() => setSpecial(false)}
+            />
+            <Chip
+              label={kind === 'expense' ? '特別な支出' : '特別な収入'}
+              selected={special}
+              onPress={() => setSpecial(true)}
+            />
+          </ChipRow>
+          {special ? (
+            <Text style={styles.methodAccount}>
+              {kind === 'expense'
+                ? '講座・旅行・引っ越しなど、毎月の生活とは別のお金。口座の残高と総資産には入りますが、普段の収支・カテゴリの内訳・予算には入れません。'
+                : 'まとまった臨時の収入。口座の残高と総資産には入りますが、普段の収支には入れません。'}
+            </Text>
+          ) : null}
+        </Field>
+      ) : null}
 
       {before && kind === 'expense' && !isAdvance ? (
         subscription ? (
