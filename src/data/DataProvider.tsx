@@ -2,8 +2,9 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 
 import { activeAccounts, sortCategories } from '@/lib/calc';
 import { monthOf, today as todayString } from '@/lib/date';
-import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Transaction } from '@/types';
+import type { Account, AppSettings, Budget, Category, Goal, PaymentMethod, Subscription, Transaction } from '@/types';
 import { runCardPayments } from './cardPayments';
+import { runSubscriptions } from './subscriptions';
 import { getSnapshot, subscribe } from './store';
 import { startSyncEngine } from './sync';
 
@@ -22,6 +23,8 @@ interface DataState {
   transactions: Transaction[];
   budgets: Budget[];
   goals: Goal[];
+  /** 定期の支払い（並び順どおり） */
+  subscriptions: Subscription[];
   settings: AppSettings;
   /** 今日（YYYY-MM-DD。開いたまま日付が変わったら更新） */
   today: string;
@@ -54,11 +57,16 @@ function useToday(): string {
   return day;
 }
 
-/** カードの引き落とし日を過ぎていたら振替を記録する（開いたとき・開いたまま日付が変わったとき） */
+/** 定期の支払い・カードの引き落としの日を過ぎていたら記録する（開いたとき・開いたまま日付が変わったとき） */
 function useCardPaymentSettlement() {
   useEffect(() => {
-    runCardPayments();
-    const timer = setInterval(() => runCardPayments(), 60_000);
+    // 定期の支払いを先に記録する（カードで払うものが、その月の引き落とし額に入るように）
+    const run = () => {
+      runSubscriptions();
+      runCardPayments();
+    };
+    run();
+    const timer = setInterval(run, 60_000);
     return () => clearInterval(timer);
   }, []);
 }
@@ -88,6 +96,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       transactions: data.transactions,
       budgets: data.budgets,
       goals: data.goals,
+      subscriptions: [...data.subscriptions].sort((a, b) => a.sortOrder - b.sortOrder),
       settings: data.settings,
       today,
       thisMonth,

@@ -68,7 +68,7 @@ const short = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice
 export default function ImportScreen() {
   const params = useLocalSearchParams<{ accountId?: string }>();
   const data = useData();
-  const { accounts, categories, transactions, paymentMethods } = data;
+  const { accounts, categories, transactions, paymentMethods, subscriptions } = data;
   const targets = accounts.filter((a) => a.type === 'bank' || a.type === 'credit' || a.type === 'other');
   const [accountId, setAccountId] = useState<string | null>(targets.find((a) => a.id === params.accountId)?.id ?? null);
   const account = targets.find((a) => a.id === accountId) ?? null;
@@ -83,6 +83,7 @@ export default function ImportScreen() {
   const [showUnmatched, setShowUnmatched] = useState(false);
   const [applyFixes, setApplyFixes] = useState(true);
   const [showColumns, setShowColumns] = useState(false);
+  const [applyPriceUpdates, setApplyPriceUpdates] = useState(true);
 
   async function load(file: File) {
     try {
@@ -157,7 +158,8 @@ export default function ImportScreen() {
             (input.accountId === link.tx.accountId || input.toAccountId === link.tx.accountId);
           if (!stillMerged) link = null;
         }
-        if (!edit?.input && link?.mode === 'relink') input = suggested;
+        if (!edit?.input && (link?.mode === 'relink' || link?.mode === 'recurring')) input = suggested;
+        if (edit?.input && link?.mode === 'recurring') link = null;
         // カードで払った分は、カードの口座が見つかれば最初から取り込む（カードの支出として記録する）
         const cardFound = skip === 'card' && own.id !== account.id;
         const include = edit?.include ?? (!duplicate && (!skip || cardFound));
@@ -166,21 +168,34 @@ export default function ImportScreen() {
     : [];
   const selected = candidates.filter((c) => c.include);
   // 新しく作る記録（付け替えるだけの行は作らない）と、まとめる・付け替えるほかの口座の記録
-  const created = selected.filter((c) => c.link?.mode !== 'relink');
+  const created = selected.filter((c) => c.link?.mode !== 'relink' && c.link?.mode !== 'recurring');
   const linkOptions = selected.flatMap((c) =>
     c.link
       ? [
           c.link.mode === 'merge'
             ? { id: c.link.tx.id, patch: null }
-            : {
-                id: c.link.tx.id,
-                patch: { accountId: account!.id, paymentMethodId: null, importKey: importKeyOf(account!.id, c.row) },
-              },
+            : c.link.mode === 'recurring'
+              ? { id: c.link.tx.id, patch: { amount: c.row.amount, importKey: importKeyOf(account!.id, c.row) } }
+              : {
+                  id: c.link.tx.id,
+                  patch: { accountId: account!.id, paymentMethodId: null, importKey: importKeyOf(account!.id, c.row) },
+                },
         ]
       : [],
   );
   const merged = selected.filter((c) => c.link?.mode === 'merge').length;
   const relinked = selected.filter((c) => c.link?.mode === 'relink').length;
+  // 定期の支払いの記録で金額が違うもの：記録の金額を明細に合わせ、これからの金額も変える（いちばん新しい行の金額）
+  const repriced = selected.filter((c) => c.link?.mode === 'recurring');
+  const priceUpdates = [
+    ...new Map(
+      [...repriced]
+        .sort((a, b) => a.row.date.localeCompare(b.row.date))
+        .map((c) => [c.link!.tx.recurring!.subscriptionId, c.row.amount] as const),
+    ),
+  ]
+    .map(([id, amount]) => ({ id, sub: subscriptions.find((s) => s.id === id), amount }))
+    .filter((u) => u.sub && u.sub.amount !== u.amount);
   // 記録が足りていない分（アプリに無い行）と、明細に無いアプリの記録
   const missingOut = candidates.filter((c) => !c.duplicate && !c.skip && !c.link && c.row.direction === 'out');
   const missingIn = candidates.filter((c) => !c.duplicate && !c.skip && !c.link && c.row.direction === 'in');
@@ -202,7 +217,11 @@ export default function ImportScreen() {
   const removedFixes = fixes.filter((f) => f.action === 'remove').length;
   const markFixes = fixes.filter((f) => f.action === 'mark').length;
   const unfilledCount = created.filter((c) => c.input.kind !== 'transfer' && isUnfilled(c.input.categoryId)).length;
-  const extra = account ? unmatchedRecords(statement, account.id, transactions, matched) : [];
+  // まとめる・付け替える・金額を直す記録は、明細の行に当たったものとして数える
+  const linkedIds = new Set(candidates.flatMap((c) => (c.link ? [c.link.tx.id] : [])));
+  const extra = account
+    ? unmatchedRecords(statement, account.id, transactions, matched).filter((t) => !linkedIds.has(t.id))
+    : [];
   const sum = (list: Candidate[]) => list.reduce((total, c) => total + c.row.amount, 0);
 
   // CSV の残高：その日の時点の残高として合わせる（今の残高の基準日より新しいときだけ）
@@ -219,6 +238,7 @@ export default function ImportScreen() {
       transactions,
       budgets: data.budgets,
       goals: data.goals,
+      subscriptions: data.subscriptions,
       settings: data.settings,
     };
     const simulated = state.importTransactions(
@@ -246,6 +266,7 @@ export default function ImportScreen() {
         balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
         recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
         fixes: fixOptions,
+        subscriptionUpdates: applyPriceUpdates ? priceUpdates.map((u) => ({ id: u.id, amount: u.amount })) : [],
       },
     );
     notify(
@@ -443,6 +464,23 @@ export default function ImportScreen() {
               カードで払った {cardRows.length} 件は、{cardNames}の支出として記録します（{account.name}
               のお金の残高は動きません）。カードの明細をあとで取り込んでも、二重にはなりません。
             </Text>
+          ) : null}
+          {repriced.length > 0 ? (
+            <View style={styles.extra}>
+              <Text style={styles.hint}>
+                定期の支払いで金額が違う {repriced.length}{' '}
+                件は、新しく記録せず、自動で記録した分の金額を明細に合わせます（値上げ・為替など）。
+              </Text>
+              {priceUpdates.length > 0 ? (
+                <ChipRow>
+                  <Chip
+                    label={`これからも ${priceUpdates.map((u) => `${u.sub!.name} ${formatYen(u.amount)}`).join('・')} にする`}
+                    selected={applyPriceUpdates}
+                    onPress={() => setApplyPriceUpdates(!applyPriceUpdates)}
+                  />
+                </ChipRow>
+              ) : null}
+            </View>
           ) : null}
           {merged + relinked > 0 ? (
             <Text style={styles.hint}>
@@ -665,9 +703,11 @@ function CandidateRow({
   const plan =
     link?.mode === 'relink'
       ? `${linkedAccount}の記録（${link.tx.memo || '支出'}）をこの口座に付け替える`
-      : input.kind === 'transfer'
-        ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
-        : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
+      : link?.mode === 'recurring'
+        ? `定期の記録（${link.tx.memo} ${formatYen(link.tx.amount)}）を ${formatYen(row.amount)} に直す`
+        : input.kind === 'transfer'
+          ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
+          : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
   const skipLabel =
     skip === 'card' ? 'カード払い・' : skip === 'point' ? 'ポイント・' : skip === 'charge' ? 'チャージ・' : '';
   const kinds: TransactionKind[] = row.direction === 'out' ? ['expense', 'transfer'] : ['income', 'transfer'];

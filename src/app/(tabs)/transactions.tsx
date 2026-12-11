@@ -257,7 +257,7 @@ type Source = 'all' | 'manual' | 'import' | 'unfilled';
 /** 一覧の絞り込み：自分で入力した記録・明細から取り込んだ記録・あとで記入 */
 const SOURCES: { value: Source; label: string; test: (t: Transaction) => boolean }[] = [
   { value: 'all', label: 'すべて', test: () => true },
-  { value: 'manual', label: '自分で入力', test: (t) => !t.importKey && !t.auto },
+  { value: 'manual', label: '自分で入力', test: (t) => !t.importKey && !t.auto && !t.recurring },
   { value: 'import', label: '明細から', test: (t) => !!t.importKey },
   { value: 'unfilled', label: 'あとで記入', test: isUnfilledTx },
 ];

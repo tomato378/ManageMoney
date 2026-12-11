@@ -86,3 +86,19 @@ export function reopenAdvance(advanceId: string) {
 export function importTransactions(accountId: string, inputs: TransactionInput[], options: state.ImportOptions) {
   update((d) => state.importTransactions(d, accountId, inputs, options));
 }
+
+export function saveSubscription(sub: Parameters<typeof state.saveSubscription>[1]) {
+  update((d) => state.saveSubscription(d, sub));
+}
+
+export function deleteSubscription(id: string) {
+  update((d) => state.deleteSubscription(d, id));
+}
+
+export function subscribeFromTransaction(
+  txId: string,
+  sub: Parameters<typeof state.subscribeFromTransaction>[2],
+  today: string,
+) {
+  update((d) => state.subscribeFromTransaction(d, txId, sub, today));
+}

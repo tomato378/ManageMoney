@@ -7,7 +7,8 @@ import { formatDate } from '@/lib/date';
 import { peopleLabel } from '@/lib/advance';
 import { recordOnlyAccountIds } from '@/lib/balanceEffect';
 import { formatYen } from '@/lib/money';
-import type { Account, Category, Goal, Transaction } from '@/types';
+import { cycleLabel, nextDueDate } from '@/lib/subscription';
+import type { Account, Category, Goal, Subscription, Transaction } from '@/types';
 import { Amount, IconBadge, ProgressBar, Row } from './components';
 import { colors } from './theme';
 
@@ -40,6 +41,7 @@ export function TransactionRow({
     tx.memo || null,
     tx.kind !== 'transfer' ? (methodName ?? accountName(tx.accountId)) : null,
     tx.auto ? '自動' : null,
+    tx.recurring ? '定期' : null,
     tx.importKey ? '明細から' : null,
     recordOnly.length > 0
       ? tx.kind === 'transfer' && recordOnly.length === 1
@@ -122,3 +124,34 @@ const styles = StyleSheet.create({
   planValue: { fontSize: 14, fontWeight: '600', color: colors.text },
   planCaption: { fontSize: 12, color: colors.subText },
 });
+
+/** 定期の支払いの行：名前・金額・「毎月 15 日・楽天カード」・次の記録日 */
+export function SubscriptionRow({ sub, today }: { sub: Subscription; today: string }) {
+  const { categories, allAccounts, allPaymentMethods } = useData();
+  const category = categories.find((c) => c.id === sub.categoryId);
+  const paidWith =
+    allPaymentMethods.find((m) => m.id === sub.paymentMethodId)?.name ??
+    allAccounts.find((a) => a.id === sub.accountId)?.name;
+  const next = nextDueDate(sub, today);
+  const subtitle = [
+    cycleLabel(sub),
+    paidWith ?? null,
+    sub.active ? `次は ${Number(next.slice(5, 7))}/${Number(next.slice(8, 10))}` : '止めています',
+  ]
+    .filter(Boolean)
+    .join('・');
+  return (
+    <Row
+      onPress={() => router.push({ pathname: '/subscription/[id]', params: { id: sub.id } })}
+      left={
+        <IconBadge
+          icon={category?.icon ?? 'repeat'}
+          color={sub.active ? (category?.color ?? colors.subText) : colors.border}
+        />
+      }
+      title={sub.name}
+      subtitle={subtitle}
+      right={<Amount value={-sub.amount} color={sub.active ? colors.text : colors.subText} />}
+    />
+  );
+}

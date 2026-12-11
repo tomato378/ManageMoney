@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { dismissCardPaymentNotice, useCardPaymentNotices } from '@/data/cardPayments';
+import { dismissSubscriptionNotice, useSubscriptionNotices } from '@/data/subscriptions';
 import { useData } from '@/data/DataProvider';
 import { useReceiptInbox } from '@/data/receiptInbox';
 import { budgetStatuses, goalProgress, overallBudgetRemaining, summarizeTransactions, totalAssets } from '@/lib/calc';
@@ -25,10 +26,32 @@ export default function HomeScreen() {
     .filter((c): c is Category => !!c);
   const pending = useReceiptInbox();
   const cardNotices = useCardPaymentNotices();
+  const subscriptionNotices = useSubscriptionNotices();
 
   return (
     <View style={styles.flex}>
       <Screen>
+        {subscriptionNotices.map((n) => (
+          <Card key={n.transactionId} style={styles.notice}>
+            <Text style={styles.noticeTitle}>
+              {n.name} {formatYen(n.amount)} を記録しました
+            </Text>
+            <Text style={styles.noticeText}>
+              定期の支払い（{Number(n.date.slice(5, 7))}/{Number(n.date.slice(8, 10))}
+              {n.paidWith ? `・${n.paidWith}` : ''}）。金額が違うときは「確認する」から直せます。
+            </Text>
+            <View style={styles.noticeActions}>
+              <TextLink
+                title="確認する"
+                onPress={() => {
+                  dismissSubscriptionNotice(n.transactionId);
+                  router.push({ pathname: '/transaction/[id]', params: { id: n.transactionId } });
+                }}
+              />
+              <TextLink title="閉じる" onPress={() => dismissSubscriptionNotice(n.transactionId)} />
+            </View>
+          </Card>
+        ))}
         {cardNotices.map((n) => (
           <Card key={n.transactionId} style={styles.notice}>
             <Text style={styles.noticeTitle}>

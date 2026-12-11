@@ -103,6 +103,8 @@ export interface Transaction {
   afterBalanceCheck?: boolean | null;
   /** 明細（CSV）から取り込んだときの目印（口座 ID と取引番号など）。同じ行を二重に取り込まないために使う */
   importKey?: string | null;
+  /** 定期の支払い（サブスク）として記録した支出：どの定期の支払いの、いつの支払日の分か */
+  recurring?: { subscriptionId: string; dueDate: string } | null;
   createdAt: number;
 }
 
@@ -123,6 +125,30 @@ export interface Advance {
   settled: boolean;
   /** 精算したときの自分の分（精算前は null） */
   ownAmount: number | null;
+}
+
+/**
+ * 定期の支払い（サブスク・会費・家賃など）。支払日を過ぎてアプリを開くと、支出として自動で記録する。
+ * 支払い方法・口座は支出の入力と同じ（カードならカードの未払いに入る）。
+ */
+export interface Subscription {
+  id: string;
+  name: string;
+  amount: number;
+  categoryId: string | null;
+  paymentMethodId: string | null;
+  /** 残高が動く口座（支払い方法を選んだときはその引き落とし先） */
+  accountId: string | null;
+  cycle: 'monthly' | 'yearly';
+  /** 支払日（1〜31。31 や、その月に無い日は月末） */
+  day: number;
+  /** 年払いの月（1〜12。毎月のときは null） */
+  month: number | null;
+  /** 記録済みの最後の支払日（YYYY-MM-DD）。これより後の支払日を記録する */
+  settledThrough: string;
+  /** false なら止めている（解約した） */
+  active: boolean;
+  sortOrder: number;
 }
 
 export interface Budget {

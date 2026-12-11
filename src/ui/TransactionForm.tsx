@@ -64,7 +64,8 @@ export function TransactionForm({
   /** 画面を開いたらすぐ聞き始めるか */
   autoStartVoice?: boolean;
 }) {
-  const { accounts, allAccounts, categories, paymentMethods, transactions } = useData();
+  const { accounts, allAccounts, categories, paymentMethods, transactions, subscriptions } = useData();
+  const subscription = subscriptions.find((s) => s.id === before?.recurring?.subscriptionId) ?? null;
   const [kind, setKind] = useState(initial.kind);
   const [amountText, setAmountText] = useState(initial.amount ? String(initial.amount) : '');
   const [categoryId, setCategoryId] = useState(initial.categoryId);
@@ -208,6 +209,8 @@ export function TransactionForm({
       ...(before?.auto ? { auto: before.auto } : {}),
       // 明細から取り込んだ記録は、直しても目印を残す（もう一度取り込んだときに二重にしないため）
       ...(before?.importKey ? { importKey: before.importKey } : {}),
+      // 定期の支払いの記録は、直しても印を残す（同じ支払日の分を二重に作らないため）
+      ...(before?.recurring ? { recurring: before.recurring } : {}),
       advance: keepAdvance
         ? {
             people: advancePeople,
@@ -479,6 +482,20 @@ export function TransactionForm({
       <Field label="メモ">
         <Input value={memo} onChangeText={setMemo} placeholder="任意" />
       </Field>
+
+      {before && kind === 'expense' && !isAdvance ? (
+        subscription ? (
+          <TextLink
+            title={`定期の支払い：${subscription.name} →`}
+            onPress={() => router.push({ pathname: '/subscription/[id]', params: { id: subscription.id } })}
+          />
+        ) : !before.recurring ? (
+          <TextLink
+            title="毎月の支払い（サブスク）にする →"
+            onPress={() => router.push({ pathname: '/subscription/[id]', params: { id: 'new', fromTx: before.id } })}
+          />
+        ) : null
+      ) : null}
 
       <Button title={before ? '更新する' : '保存する'} onPress={save} />
       {before ? <Button title="削除する" variant="danger" onPress={remove} /> : null}

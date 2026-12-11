@@ -1,6 +1,7 @@
 import type { Account, AccountType, Category, PaymentMethod, Transaction, TransactionInput } from '@/types';
 import { UNFILLED_CATEGORY_ID, UNFILLED_INCOME_CATEGORY_ID, UNKNOWN_CATEGORY_ID } from './defaults';
 import { guessCategoryId } from './receipt';
+import { mentionsSubscription } from './subscription';
 
 /**
  * 銀行の入出金明細・クレジットカードの利用明細の CSV を取引にする（純粋関数）。
@@ -783,7 +784,8 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
  */
 export interface LinkedRecord {
   tx: Transaction;
-  mode: 'merge' | 'relink';
+  /** recurring：定期の支払いの記録で、明細の金額が違う（値上げなど）。記録の金額を明細に合わせる */
+  mode: 'merge' | 'relink' | 'recurring';
 }
 
 export function findLinked(
@@ -815,6 +817,20 @@ export function findLinked(
     if (other) return { tx: other, mode: 'merge' };
   }
   if (row.direction === 'out') {
+    // 定期の支払い（サブスク）の記録で、金額だけ違うもの（値上げ・為替など）。同じ口座・3 日以内・明細の内容に名前が入っている
+    const text = `${row.description} ${row.counterparty ?? ''} ${rowMemo(row, account.type)}`;
+    const recurring = transactions.find(
+      (t) =>
+        !used.has(t.id) &&
+        !!t.recurring &&
+        !t.importKey &&
+        t.kind === 'expense' &&
+        t.accountId === account.id &&
+        t.amount !== row.amount &&
+        daysBetween(t.date, row.date) <= MATCH_TOLERANCE_DAYS &&
+        mentionsSubscription(text, { name: t.memo }),
+    );
+    if (recurring) return { tx: recurring, mode: 'recurring' };
     const receipt = transactions.find(
       (t) => near(t) && t.kind === 'expense' && !t.importKey && typeOf(t.accountId) === 'cash',
     );

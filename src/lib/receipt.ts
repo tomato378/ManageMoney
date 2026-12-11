@@ -492,6 +492,17 @@ const CATEGORY_RULES: { categoryId: string; keywords: string[] }[] = [
       'アニメイト',
       'ダーツ',
       'ボウリング',
+      // 動画・音楽のサブスク
+      'Netflix',
+      'Spotify',
+      'YouTube',
+      'Hulu',
+      'DAZN',
+      'ABEMA',
+      'Disney',
+      'U-NEXT',
+      'ネットフリックス',
+      'アマゾンプライム',
     ],
   },
   {

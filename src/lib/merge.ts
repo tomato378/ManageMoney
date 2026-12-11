@@ -63,6 +63,19 @@ export function removeDuplicateCardPayments(data: AppData): AppData {
   return next;
 }
 
+/** 同じ定期の支払い・同じ支払日の記録が 2 件以上あれば、最初に作ったものだけ残す（2 台の端末が同じ日の分を作ったとき） */
+export function removeDuplicateSubscriptionRecords(data: AppData): AppData {
+  const seen = new Set<string>();
+  const records = data.transactions.filter((t) => t.recurring).sort((a, b) => a.createdAt - b.createdAt);
+  let next = data;
+  for (const tx of records) {
+    const key = `${tx.recurring!.subscriptionId}:${tx.recurring!.dueDate}`;
+    if (seen.has(key)) next = deleteTransaction(next, tx);
+    else seen.add(key);
+  }
+  return next;
+}
+
 export function mergeAppData(base: AppData, local: AppData, remote: AppData): AppData {
   const merged: AppData = {
     accounts: mergeList(base.accounts, local.accounts, remote.accounts, (b, l, r) => ({
@@ -74,7 +87,17 @@ export function mergeAppData(base: AppData, local: AppData, remote: AppData): Ap
     transactions: mergeList(base.transactions, local.transactions, remote.transactions),
     budgets: mergeList(base.budgets, local.budgets, remote.budgets),
     goals: mergeList(base.goals, local.goals, remote.goals),
+    // 記録済みの支払日は進んだ方を採る（もう一方の端末が作った分を作り直さない）
+    subscriptions: mergeList(
+      base.subscriptions ?? [],
+      local.subscriptions ?? [],
+      remote.subscriptions ?? [],
+      (_b, l, r) => ({
+        ...l,
+        settledThrough: l.settledThrough > r.settledThrough ? l.settledThrough : r.settledThrough,
+      }),
+    ),
     settings: mergeSettings(base.settings, local.settings, remote.settings),
   };
-  return removeDuplicateCardPayments(merged);
+  return removeDuplicateSubscriptionRecords(removeDuplicateCardPayments(merged));
 }

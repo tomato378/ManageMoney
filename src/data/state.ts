@@ -8,7 +8,9 @@ import {
   statementPeriod,
   type StatementPeriod,
 } from '@/lib/cardBilling';
+import { addDays, monthOf } from '@/lib/date';
 import { DEFAULT_ACCOUNT, DEFAULT_CATEGORIES, DEFAULT_PAYMENT_METHOD, DEFAULT_SETTINGS } from '@/lib/defaults';
+import { dueDateInMonth, dueDatesBetween, lastDueDateOnOrBefore } from '@/lib/subscription';
 import {
   TOTAL_BUDGET_ID,
   type Account,
@@ -18,6 +20,7 @@ import {
   type Category,
   type Goal,
   type PaymentMethod,
+  type Subscription,
   type Transaction,
   type TransactionInput,
 } from '@/types';
@@ -30,6 +33,8 @@ export interface AppData {
   transactions: Transaction[];
   budgets: Budget[];
   goals: Goal[];
+  /** 定期の支払い（サブスク） */
+  subscriptions: Subscription[];
   settings: AppSettings;
 }
 
@@ -48,6 +53,7 @@ export function seedData(): AppData {
     transactions: [],
     budgets: [],
     goals: [],
+    subscriptions: [],
     settings: {
       ...DEFAULT_SETTINGS,
       quickCategoryIds: [...DEFAULT_SETTINGS.quickCategoryIds],
@@ -159,8 +165,9 @@ export function archivePaymentMethod(data: AppData, id: string): AppData {
   };
 }
 
-type LegacyData = Omit<AppData, 'paymentMethods' | 'settings'> & {
+type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions'> & {
   paymentMethods?: PaymentMethod[];
+  subscriptions?: Subscription[];
   settings: Partial<AppSettings> & { defaultAccountId?: string | null };
 };
 
@@ -172,8 +179,14 @@ type LegacyData = Omit<AppData, 'paymentMethods' | 'settings'> & {
  */
 export function migratePaymentMethods(data: LegacyData): AppData {
   const { defaultAccountId, ...settings } = data.settings;
+  const subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
   if (Array.isArray(data.paymentMethods)) {
-    return { ...data, paymentMethods: data.paymentMethods, settings: { ...DEFAULT_SETTINGS, ...settings } };
+    return {
+      ...data,
+      paymentMethods: data.paymentMethods,
+      subscriptions,
+      settings: { ...DEFAULT_SETTINGS, ...settings },
+    };
   }
   const methods: PaymentMethod[] = [];
   const cash = data.accounts.find((a) => a.type === 'cash' && !a.archived);
@@ -196,6 +209,7 @@ export function migratePaymentMethods(data: LegacyData): AppData {
     ...data,
     accounts: data.accounts.map(({ cardLast4: _cardLast4, ...a }) => a),
     paymentMethods: methods,
+    subscriptions,
     settings: { ...DEFAULT_SETTINGS, ...settings, defaultPaymentMethodId: defaultMethod?.id ?? null },
   };
 }
@@ -298,6 +312,8 @@ export interface ImportOptions {
   recordDiff?: { categoryId: string | null } | null;
   /** 登録済みの記録を直す（patch）・消す（null）。前の取り込みでメモが足りなかった記録など */
   fixes?: { id: string; patch: Partial<TransactionInput> | null }[];
+  /** 定期の支払いの金額を変える（明細で値上げがわかったとき。これから記録する分から） */
+  subscriptionUpdates?: { id: string; amount: number }[];
 }
 
 /**
@@ -325,6 +341,12 @@ export function importTransactions(
   inputs.forEach((input, i) => {
     next = saveTransaction(next, null, input, now + i);
   });
+  for (const update of options.subscriptionUpdates ?? []) {
+    next = {
+      ...next,
+      subscriptions: next.subscriptions.map((s) => (s.id === update.id ? { ...s, amount: update.amount } : s)),
+    };
+  }
   if (options.balance) {
     return confirmBalance(next, accountId, options.balance.amount, options.balance.date, {
       time: null,
@@ -467,6 +489,122 @@ export function updateSettings(data: AppData, patch: Partial<AppSettings>): AppD
 export function dismissTask(data: AppData, taskId: string): AppData {
   if (data.settings.dismissedTaskIds.includes(taskId)) return data;
   return updateSettings(data, { dismissedTaskIds: [...data.settings.dismissedTaskIds, taskId] });
+}
+
+// ---- 定期の支払い（サブスク） ----
+
+export function saveSubscription(data: AppData, sub: WithOptionalId<Subscription>): AppData {
+  return { ...data, subscriptions: upsert(data.subscriptions, { ...sub, id: sub.id ?? newId() }) };
+}
+
+/** 定期の支払いを消す。記録済みの支出は残し、定期の印だけ外す */
+export function deleteSubscription(data: AppData, id: string): AppData {
+  return {
+    ...data,
+    subscriptions: data.subscriptions.filter((s) => s.id !== id),
+    transactions: data.transactions.map((t) => (t.recurring?.subscriptionId === id ? { ...t, recurring: null } : t)),
+  };
+}
+
+/**
+ * 定期の支払いを登録するときの「記録済みの最後の支払日」。
+ * 今日以前の最後の支払日までは記録済みにして、過去の分はさかのぼって作らない。
+ * includeLatest なら、その最後の支払日の分（今月の分など）だけは記録する。
+ */
+export function withSubscriptionStart(
+  rule: Pick<Subscription, 'cycle' | 'day' | 'month'>,
+  today: string,
+  includeLatest = false,
+): string {
+  const last = lastDueDateOnOrBefore(rule, today);
+  return includeLatest ? addDays(last, -1) : last;
+}
+
+export interface SubscriptionNotice {
+  transactionId: string;
+  name: string;
+  amount: number;
+  /** 支払日 YYYY-MM-DD */
+  date: string;
+  /** 払った口座・支払い方法の名前 */
+  paidWith: string | null;
+}
+
+/**
+ * 支払日を過ぎた定期の支払いを、支出として記録する（何か月か開かなかったら、その分をまとめて）。
+ * 何回呼んでも同じ支払日の分は 1 回だけ（settledThrough と、同じ支払日の記録の有無で判断）。
+ */
+export function settleSubscriptions(
+  data: AppData,
+  today: string,
+  now = Date.now(),
+): { data: AppData; created: SubscriptionNotice[] } {
+  let next = data;
+  const created: SubscriptionNotice[] = [];
+  for (const sub of data.subscriptions ?? []) {
+    if (!sub.active) continue;
+    const dates = dueDatesBetween(sub, sub.settledThrough, today);
+    if (dates.length === 0) continue;
+    const method = next.paymentMethods.find((m) => m.id === sub.paymentMethodId && !m.archived) ?? null;
+    const accountId = method ? method.accountId : sub.accountId;
+    const paidWith = method?.name ?? next.accounts.find((a) => a.id === accountId)?.name ?? null;
+    for (const date of dates) {
+      const already = next.transactions.some(
+        (t) => t.recurring?.subscriptionId === sub.id && t.recurring.dueDate === date,
+      );
+      if (already) continue;
+      next = saveTransaction(
+        next,
+        null,
+        {
+          kind: 'expense',
+          amount: sub.amount,
+          categoryId: sub.categoryId,
+          accountId,
+          toAccountId: null,
+          paymentMethodId: method?.id ?? null,
+          date,
+          memo: sub.name,
+          recurring: { subscriptionId: sub.id, dueDate: date },
+        },
+        now,
+      );
+      const tx = next.transactions[next.transactions.length - 1];
+      created.push({ transactionId: tx.id, name: sub.name, amount: sub.amount, date, paidWith });
+    }
+    const settledThrough = dates[dates.length - 1];
+    next = {
+      ...next,
+      subscriptions: next.subscriptions.map((s) => (s.id === sub.id ? { ...s, settledThrough } : s)),
+    };
+  }
+  return { data: next, created };
+}
+
+/**
+ * 今ある支出から定期の支払いを登録する。その支出を最初の記録にして（定期の印を付ける）、
+ * その支払日までは記録済みにする（同じ月の分を二重に作らない）。古い支出から登録しても、記録の無い月はさかのぼって作らない。
+ */
+export function subscribeFromTransaction(
+  data: AppData,
+  txId: string,
+  sub: WithOptionalId<Omit<Subscription, 'settledThrough'>>,
+  today: string,
+): AppData {
+  const tx = data.transactions.find((t) => t.id === txId);
+  const id = sub.id ?? newId();
+  if (!tx) return saveSubscription(data, { ...sub, id, settledThrough: withSubscriptionStart(sub, today) });
+  // 記録した日に近い支払日（支払日の前後に記録していることが多いので、その月の支払日）
+  const dueDate = dueDateInMonth(sub, monthOf(tx.date)) ?? tx.date;
+  // その支払日と、今日までの最後の支払日の新しい方まで記録済みにする（記録の無い月をさかのぼって作らない）
+  const settledThrough = [dueDate, tx.date, withSubscriptionStart(sub, today)].sort().pop()!;
+  const next = saveSubscription(data, { ...sub, id, settledThrough });
+  return {
+    ...next,
+    transactions: next.transactions.map((t) =>
+      t.id === txId ? { ...t, recurring: { subscriptionId: id, dueDate } } : t,
+    ),
+  };
 }
 
 // ---- カードの引き落とし（自動振替） ----
