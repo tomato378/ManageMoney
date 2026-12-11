@@ -10,6 +10,7 @@ import { formatDate, today } from '@/lib/date';
 import { ACCOUNT_TYPES } from '@/lib/defaults';
 import { formatYen, parseAmount } from '@/lib/money';
 import type { AccountType, CardBilling } from '@/types';
+import { BalanceBreakdownCard } from '@/ui/BalanceBreakdownCard';
 import { Button, Card, Chip, ChipRow, Field, Input, Screen, Segmented } from '@/ui/components';
 import { confirmAsync, notify } from '@/ui/dialog';
 import { colors, spacing } from '@/ui/theme';
@@ -171,6 +172,7 @@ export default function AccountEditScreen() {
           </Text>
         )}
       </Field>
+      {existing ? <BalanceBreakdownCard account={existing} /> : null}
       {type === 'credit' ? (
         <Card style={styles.billing}>
           <Text style={styles.billingTitle}>引き落とし（自動振替）</Text>

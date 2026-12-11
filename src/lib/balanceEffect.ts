@@ -1,6 +1,7 @@
 import type { Account, Transaction } from '@/types';
 import { balanceDeltas, type BalanceDeltas } from './calc';
 import { paymentDateFor } from './cardBilling';
+import { addDays } from './date';
 
 /**
  * 取引が「今」口座の残高をどう動かすか（純粋関数）。
@@ -114,4 +115,49 @@ export function recordOnlyAccountIds(data: EffectData, tx: EffectTx): string[] {
   return legEffects(data, tx)
     .filter((leg) => !leg.moves)
     .map((leg) => leg.accountId);
+}
+
+export interface BreakdownItem {
+  tx: Transaction;
+  /** その口座の増減（＋入金・−出金） */
+  amount: number;
+}
+
+export interface BalanceBreakdown {
+  /** 残高の基準日（確かめた日。無ければ null） */
+  asOf: string | null;
+  /** 基準日に確かめた残高（今の残高から、基準日より後の取引の分を戻した額） */
+  base: number;
+  /** 今の残高を動かしている取引（基準日より後。新しい順） */
+  moved: BreakdownItem[];
+  /** 基準日以前なので記録だけの取引（基準日の recentDays 日前まで。新しい順） */
+  recordOnly: BreakdownItem[];
+}
+
+/**
+ * 口座の残高の内訳：「基準日に確かめた残高 ＋ 基準日より後の取引 ＝ 今の残高」と、
+ * 基準日以前なので残高を動かしていない記録（実際とずれたとき、確かめた額に入っていなかった入出金を探す）
+ */
+export function balanceBreakdown(
+  data: { accounts: Account[]; transactions: Transaction[] },
+  accountId: string,
+  recentDays = 45,
+): BalanceBreakdown {
+  const account = data.accounts.find((a) => a.id === accountId);
+  const asOf = account?.balanceCheckedAt ?? null;
+  const from = asOf ? addDays(asOf, -recentDays) : null;
+  const moved: BreakdownItem[] = [];
+  const recordOnly: BreakdownItem[] = [];
+  for (const tx of data.transactions) {
+    const amount = balanceDeltas(tx)[accountId];
+    if (!amount) continue;
+    if (effectiveDeltas(data, tx)[accountId] !== undefined) moved.push({ tx, amount });
+    else if (from && tx.date >= from) recordOnly.push({ tx, amount });
+  }
+  const newest = (a: BreakdownItem, b: BreakdownItem) =>
+    b.tx.date.localeCompare(a.tx.date) || b.tx.createdAt - a.tx.createdAt;
+  moved.sort(newest);
+  recordOnly.sort(newest);
+  const base = (account?.balance ?? 0) - moved.reduce((sum, i) => sum + i.amount, 0);
+  return { asOf, base, moved, recordOnly };
 }

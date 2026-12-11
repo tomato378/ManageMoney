@@ -36,6 +36,7 @@ import {
   type StatementRow,
 } from '@/lib/csvImport';
 import { reimbursedAdvanceIds } from '@/lib/advance';
+import { balanceDeltas } from '@/lib/calc';
 import { formatDate } from '@/lib/date';
 import { DEFAULT_SPECIAL_THRESHOLD, isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -84,7 +85,8 @@ export default function ImportScreen() {
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [edits, setEdits] = useState<Record<number, Edit>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [useCsvBalance, setUseCsvBalance] = useState(true);
+  // CSV の残高に合わせるか（null は既定：CSV が基準日より新しければ合わせる、古ければ合わせない）
+  const [csvChoice, setCsvChoice] = useState<boolean | null>(null);
   const [recordDiff, setRecordDiff] = useState(false);
   const [showUnmatched, setShowUnmatched] = useState(false);
   const [applyFixes, setApplyFixes] = useState(true);
@@ -103,6 +105,8 @@ export default function ImportScreen() {
       setRows(parsed);
       setMapping(detected);
       setEdits({});
+      setCsvChoice(null);
+      setCsvChoice(null);
       setExpanded(null);
       setShowColumns(false);
       // 口座をまだ選んでいなければ、CSV の形式に合う口座を選ぶ
@@ -125,12 +129,14 @@ export default function ImportScreen() {
   function chooseAccount(id: string) {
     setAccountId(id);
     setEdits({});
+    setCsvChoice(null);
   }
 
   function changeMapping(patch: Partial<ColumnMapping>) {
     if (!mapping) return;
     setMapping({ ...mapping, ...patch });
     setEdits({});
+    setCsvChoice(null);
     setExpanded(null);
   }
 
@@ -289,12 +295,17 @@ export default function ImportScreen() {
     : [];
   const sum = (list: Candidate[]) => list.reduce((total, c) => total + c.row.amount, 0);
 
-  // CSV の残高：その日の時点の残高として合わせる（今の残高の基準日より新しいときだけ）
+  // CSV の残高：その日の時点の残高として合わせる。
+  // 口座の基準日（残高を入力・確認した日）より古い CSV なら、記録と比べて、選んだときだけ合わせ直す（基準日を CSV の日付に戻す）
   const csvBalance = latestBalance(statement);
-  const canUseBalance =
-    !!account && !!csvBalance && (!account.balanceCheckedAt || csvBalance.date >= account.balanceCheckedAt);
+  const canUseBalance = !!account && !!csvBalance;
+  const olderCsv = canUseBalance && !!account.balanceCheckedAt && csvBalance.date < account.balanceCheckedAt;
+  const useCsvBalance = csvChoice ?? !olderCsv;
   // 取り込んだあとの記録で、CSV の日付の時点の残高はいくらになるか（CSV の残高との差 ＝ 記録が足りない分）
   let balanceDiff = 0;
+  // 古い CSV に合わせ直すとき：CSV の日付より後のアプリの取引の件数と、合わせ直したあとの今の残高
+  let laterCount = 0;
+  let rebasedBalance = 0;
   if (account && canUseBalance) {
     const appData: state.AppData = {
       accounts: data.allAccounts,
@@ -313,6 +324,13 @@ export default function ImportScreen() {
       { balance: null, fixes: fixOptions, newAccounts: usedNewCards },
     );
     balanceDiff = csvBalance!.balance - state.expectedBalanceAt(simulated, account.id, csvBalance!.date, null);
+    if (olderCsv) {
+      laterCount = simulated.transactions.filter(
+        (t) => t.date > csvBalance!.date && balanceDeltas(t)[account.id] !== undefined,
+      ).length;
+      const rebased = state.confirmBalance(simulated, account.id, csvBalance!.balance, csvBalance!.date);
+      rebasedBalance = rebased.accounts.find((a) => a.id === account.id)?.balance ?? 0;
+    }
   }
   const willSetBalance = canUseBalance && useCsvBalance;
 
@@ -338,7 +356,8 @@ export default function ImportScreen() {
       {
         newAccounts: usedNewCards.map((card, i) => ({ ...card, id: ids.get(card.id)!, sortOrder: sortBase + i })),
         balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
-        recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
+        recordDiff:
+          willSetBalance && !olderCsv && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
         fixes: fixOptions.map((f) =>
           f.patch && 'toAccountId' in f.patch && f.patch.toAccountId
             ? { ...f, patch: { ...f.patch, toAccountId: realId(f.patch.toAccountId) } }
@@ -743,13 +762,39 @@ export default function ImportScreen() {
 
       {mapping && account && candidates.length > 0 ? (
         <Card>
-          {canUseBalance ? (
+          {olderCsv ? (
+            <View style={styles.balance}>
+              <Text style={styles.hint}>
+                この CSV は、{account.name}の残高の基準日（{short(account.balanceCheckedAt!)}
+                に残高を入力・確認）より前までの明細です。
+                {balanceDiff === 0
+                  ? `記録から逆算した ${short(csvBalance!.date)} 時点の残高は、CSV の残高（${formatYen(csvBalance!.balance)}）と合っています。`
+                  : `${short(account.balanceCheckedAt!)} の残高から記録で逆算すると、${short(csvBalance!.date)} 時点の残高は ${formatYen(csvBalance!.balance - balanceDiff)} のはずですが、CSV では ${formatYen(csvBalance!.balance)} で、${formatYen(Math.abs(balanceDiff))} 違います。${short(account.balanceCheckedAt!)} に入力した残高が違っていたか、そのあとに前の日付で記録した入出金（残高を動かさない「記録のみ」）があると、こうなります。`}
+              </Text>
+              {balanceDiff !== 0 ? (
+                <>
+                  <ChipRow>
+                    <Chip
+                      label={`残高を CSV の ${formatYen(csvBalance!.balance)}（${short(csvBalance!.date)} 時点）に合わせ直す`}
+                      selected={useCsvBalance}
+                      onPress={() => setCsvChoice(!useCsvBalance)}
+                    />
+                  </ChipRow>
+                  <Text style={styles.hint}>
+                    合わせ直すと、基準日を {short(csvBalance!.date)} に戻し、それより後のアプリの取引（{laterCount}{' '}
+                    件）を足し直します。今の残高は {formatYen(account.balance)} → {formatYen(rebasedBalance)}{' '}
+                    になります。実際の残高と比べて、合うほうを選んでください。
+                  </Text>
+                </>
+              ) : null}
+            </View>
+          ) : canUseBalance ? (
             <View style={styles.balance}>
               <ChipRow>
                 <Chip
                   label={`残高を CSV の ${formatYen(csvBalance!.balance)}（${short(csvBalance!.date)} 時点）に合わせる`}
                   selected={useCsvBalance}
-                  onPress={() => setUseCsvBalance(!useCsvBalance)}
+                  onPress={() => setCsvChoice(!useCsvBalance)}
                 />
               </ChipRow>
               {useCsvBalance ? (
@@ -770,11 +815,6 @@ export default function ImportScreen() {
                 </ChipRow>
               ) : null}
             </View>
-          ) : csvBalance && account.balanceCheckedAt ? (
-            <Text style={styles.hint}>
-              CSV の残高（{short(csvBalance.date)} 時点）は、{account.name}の残高を入力した日（
-              {short(account.balanceCheckedAt)}）より前なので使いません。
-            </Text>
           ) : (
             <Text style={styles.hint}>
               取り込んだあと、{account.name}の残高が実際と合っているか確認してください（ホームの「やること」に出ます）。
