@@ -1,5 +1,5 @@
 import type { AppData } from '@/data/state';
-import type { Account, AccountType } from '@/types';
+import type { Account, AccountType, Transaction } from '@/types';
 import { advanceSummary, advanceTitle, openAdvances, peopleLabel } from './advance';
 import { dayOf, lastPaymentDateOnOrBefore } from './cardBilling';
 import { addDays, addMonths, monthOf } from './date';
@@ -84,7 +84,36 @@ export function buildTasks(
   }
 
   const transactions = data.transactions ?? [];
-  for (const tx of openAdvances(transactions)) {
+  // 同じ内容の立替（毎日の大学朝食など）は 1 つにまとめて出す
+  const open = openAdvances(transactions);
+  const byMemo = new Map<string, Transaction[]>();
+  for (const tx of open) {
+    if (!tx.memo || (tx.advance?.people.length ?? 0) > 0) continue;
+    byMemo.set(tx.memo, [...(byMemo.get(tx.memo) ?? []), tx]);
+  }
+  const grouped = new Set<string>();
+  for (const [memo, list] of byMemo) {
+    if (list.length < 2) continue;
+    list.forEach((t) => grouped.add(t.id));
+    const reimbursed = list.reduce((sum, t) => sum + advanceSummary(t, transactions).reimbursed, 0);
+    const total = list.reduce((sum, t) => sum + t.amount, 0);
+    const day = (t: Transaction) => `${Number(t.date.slice(5, 7))}/${Number(t.date.slice(8, 10))}`;
+    tasks.push({
+      id: `advance-group:${memo}`,
+      kind: 'advance',
+      title: `立替の回収待ち：${memo} ${list.length} 件 ${formatYen(total)}`,
+      detail: [
+        `${day(list[0])}〜${day(list[list.length - 1])}`,
+        reimbursed > 0 ? `回収済み ${formatYen(reimbursed)}` : null,
+        'まとめて返してもらったら、その入金を「立替の回収」にしてください',
+      ]
+        .filter(Boolean)
+        .join('・'),
+      href: `/advance/${list[0].id}`,
+    });
+  }
+  for (const tx of open) {
+    if (grouped.has(tx.id)) continue;
     const summary = advanceSummary(tx, transactions);
     const category = data.categories?.find((c) => c.id === tx.categoryId)?.name;
     const people = peopleLabel(tx);

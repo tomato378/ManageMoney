@@ -91,8 +91,15 @@ export interface Transaction {
   auto?: { type: 'cardPayment'; cardAccountId: string; paymentDate: string } | null;
   /** 立替（支出だけ）。精算すると家計簿の支出は自分の分（ownAmount）だけになる */
   advance?: Advance | null;
-  /** 立替の回収（収入だけ）。家計簿の収入には入れない */
-  reimbursement?: { advanceId: string; person: string | null } | null;
+  /**
+   * 立替の回収（収入だけ）。家計簿の収入には入れない。
+   * split：いくつかの立替をまとめて回収したとき（1 週間分の大学朝食など）、立替ごとの額。advanceId はその最初の立替
+   */
+  reimbursement?: {
+    advanceId: string;
+    person: string | null;
+    split?: { advanceId: string; amount: number }[] | null;
+  } | null;
   /** YYYY-MM-DD */
   date: string;
   memo: string;

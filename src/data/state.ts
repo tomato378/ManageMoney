@@ -1,4 +1,4 @@
-import { ownShare, reimbursementsOf } from '@/lib/advance';
+import { ownShare, reimbursedAdvanceIds, reimbursedTotal } from '@/lib/advance';
 import { effectiveDeltas, settledPayment } from '@/lib/balanceEffect';
 import {
   formatPeriod,
@@ -287,7 +287,8 @@ export function saveTransaction(
 ): AppData {
   const tx: Transaction = { ...input, id: before?.id ?? newId(), createdAt: before?.createdAt ?? now };
   const next = resyncCardPayments(applyChange(ensureAdvance(data, input), before, tx), [before, tx]);
-  return resyncAdvances(next, [tx.id, before?.reimbursement?.advanceId, input.reimbursement?.advanceId]);
+  const synced = resyncAdvances(next, [tx.id, ...reimbursedAdvanceIds(before ?? {}), ...reimbursedAdvanceIds(input)]);
+  return settleCoveredAdvances(synced, input);
 }
 
 /**
@@ -296,11 +297,15 @@ export function saveTransaction(
  */
 export function deleteTransaction(data: AppData, tx: Transaction): AppData {
   const removed = applyChange(data, tx, null);
-  const transactions = removed.transactions.map((t) =>
-    tx.advance && t.reimbursement?.advanceId === tx.id ? { ...t, reimbursement: null } : t,
-  );
+  const transactions = removed.transactions.map((t) => {
+    if (!tx.advance || !t.reimbursement || !reimbursedAdvanceIds(t).includes(tx.id)) return t;
+    // まとめて回収した記録は、ほかの立替とのつながりを残す
+    const rest = (t.reimbursement.split ?? []).filter((s) => s.advanceId !== tx.id);
+    if (rest.length === 0) return { ...t, reimbursement: null };
+    return { ...t, reimbursement: { ...t.reimbursement, advanceId: rest[0].advanceId, split: rest } };
+  });
   const next = resyncCardPayments({ ...removed, transactions }, [tx]);
-  return resyncAdvances(next, [tx.reimbursement?.advanceId]);
+  return resyncAdvances(next, reimbursedAdvanceIds(tx));
 }
 
 // ---- 明細（CSV）の取り込み ----
@@ -368,15 +373,34 @@ export function importTransactions(
  */
 function ensureAdvance(data: AppData, input: TransactionInput): AppData {
   const link = input.kind === 'income' ? input.reimbursement : null;
-  const target = link ? data.transactions.find((t) => t.id === link.advanceId && t.kind === 'expense') : undefined;
-  if (!link || !target || target.advance) return data;
+  if (!link) return data;
+  const ids = new Set(reimbursedAdvanceIds(input));
   const person = link.person?.trim();
   const advance = { people: person ? [{ name: person, expected: null }] : [], settled: false, ownAmount: null };
-  return { ...data, transactions: data.transactions.map((t) => (t.id === target.id ? { ...t, advance } : t)) };
+  let changed = false;
+  const transactions = data.transactions.map((t) => {
+    if (!ids.has(t.id) || t.kind !== 'expense' || t.advance) return t;
+    changed = true;
+    return { ...t, advance };
+  });
+  return changed ? { ...data, transactions } : data;
 }
 
-function reimbursedTotal(transactions: Transaction[], advanceId: string): number {
-  return reimbursementsOf(transactions, advanceId).reduce((sum, r) => sum + r.amount, 0);
+/**
+ * まとめて回収した立替のうち、全額を回収できたものは精算済みにする（自分の分は 0 円）。
+ * 毎日の立替を 1 件ずつ精算しなくて済むように。
+ */
+function settleCoveredAdvances(data: AppData, input: TransactionInput): AppData {
+  if (input.kind !== 'income' || !input.reimbursement?.split?.length) return data;
+  const ids = new Set(reimbursedAdvanceIds(input));
+  let changed = false;
+  const transactions = data.transactions.map((t) => {
+    if (!ids.has(t.id) || !t.advance || t.advance.settled) return t;
+    if (reimbursedTotal(data.transactions, t.id) < t.amount) return t;
+    changed = true;
+    return { ...t, advance: { ...t.advance, settled: true, ownAmount: 0 } };
+  });
+  return changed ? { ...data, transactions } : data;
 }
 
 /** 精算済みの立替の自分の分を、今の回収額・立替額で計算し直す（回収や立替額を直した・消したとき） */

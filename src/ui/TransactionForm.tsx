@@ -6,6 +6,7 @@ import { useData, type EntryDefaults } from '@/data/DataProvider';
 import { deleteTransaction, saveTransaction } from '@/data/repo';
 import {
   advanceTitle,
+  allocateReimbursement,
   openAdvances,
   peopleLabel,
   personFromMemo,
@@ -112,6 +113,10 @@ export function TransactionForm({
     transactions.find((t) => t.id === advanceId && t.kind === 'expense' && t.id === initial.reimbursement?.advanceId) ??
     null;
   const isReimbursement = kind === 'income' && !!linkedAdvance;
+  // まとめて回収した記録（大学朝食 1 週間分など）：最初の立替のままなら、立替ごとの額を残す
+  const initialSplit = initial.reimbursement?.split?.length ? initial.reimbursement.split : null;
+  const keepSplit = isReimbursement && !!initialSplit && linkedAdvance.id === initial.reimbursement?.advanceId;
+  const splitAdvances = keepSplit ? transactions.filter((t) => initialSplit!.some((x) => x.advanceId === t.id)) : [];
 
   function addPerson() {
     const name = personName.trim();
@@ -218,7 +223,24 @@ export function TransactionForm({
             ownAmount: before?.advance?.ownAmount ?? null,
           }
         : null,
-      reimbursement: isReimbursement ? { advanceId: linkedAdvance.id, person: reimbursePerson?.trim() || null } : null,
+      reimbursement: isReimbursement
+        ? {
+            advanceId: linkedAdvance.id,
+            person: reimbursePerson?.trim() || null,
+            ...(keepSplit
+              ? {
+                  split:
+                    amount === before?.amount
+                      ? initialSplit
+                      : allocateReimbursement(
+                          splitAdvances,
+                          amount,
+                          transactions.filter((t) => t.id !== before?.id),
+                        ),
+                }
+              : {}),
+          }
+        : null,
     };
     saveTransaction(before, input);
     onDone();
@@ -323,6 +345,11 @@ export function TransactionForm({
                 placeholder="誰から（任意。例：田中さん）"
                 accessibilityLabel="誰からの回収か"
               />
+              {keepSplit ? (
+                <Text style={styles.methodAccount}>
+                  {`まとめて回収：${splitAdvances.map((t) => advanceTitle(t)).join('、')}。ほかの立替を選ぶと、その 1 件だけの回収になります。`}
+                </Text>
+              ) : null}
               <Text style={styles.methodAccount}>
                 {linkedAdvance.advance
                   ? ''

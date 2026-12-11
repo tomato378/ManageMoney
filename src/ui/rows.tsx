@@ -48,6 +48,7 @@ export function TransactionRow({
         ? `${accountName(recordOnly[0])}は記録のみ`
         : '記録のみ（残高は動かさない）'
       : null,
+    tx.reimbursement?.split?.length ? `まとめて回収（${tx.reimbursement.split.length} 件）` : null,
     tx.advance
       ? tx.advance.settled
         ? `立替・精算済み（自分の分 ${formatYen(tx.advance.ownAmount ?? 0)}）`

@@ -22,6 +22,7 @@ import {
   recordFixes,
   importKeyOf,
   skipReason,
+  groupReimbursement,
   feeRefundLines,
   statementTotal,
   suggestTransaction,
@@ -31,6 +32,7 @@ import {
   type SkipReason,
   type StatementRow,
 } from '@/lib/csvImport';
+import { reimbursedAdvanceIds } from '@/lib/advance';
 import { formatDate } from '@/lib/date';
 import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -133,6 +135,8 @@ export default function ImportScreen() {
   // 1 つの記録は 1 行にだけ当てる（突き合わせで当たった記録・ほかの行でまとめた記録は使わない）
   const used = new Set<string>([...matched.values()].map((t) => t.id));
   const feeRefunds = feeRefundLines(statement);
+  // まとめて返してもらった入金でつないだ立替（1 つの立替は 1 行にだけつなぐ）
+  const usedAdvances = new Set<string>();
   const candidates: Candidate[] = account
     ? statement.map((row) => {
         const skip = skipReason(row, account, feeRefunds);
@@ -161,6 +165,14 @@ export default function ImportScreen() {
           if (!stillMerged) link = null;
         }
         if (!edit?.input && (link?.mode === 'relink' || link?.mode === 'recurring')) input = suggested;
+        // 大学朝食などの立替を、まとめて返してもらった入金（受け取った額と立替の合計が同じ）
+        if (!edit?.input && !duplicate && !skip && !link) {
+          const grouped = groupReimbursement(row, input, transactions, usedAdvances);
+          if (grouped) {
+            input = grouped;
+            reimbursedAdvanceIds(grouped).forEach((id) => usedAdvances.add(id));
+          }
+        }
         if (edit?.input && link?.mode === 'recurring') link = null;
         // カードで払った分は、カードの口座が見つかれば最初から取り込む（カードの支出として記録する）
         const cardFound = skip === 'card' && own.id !== account.id;
@@ -215,6 +227,8 @@ export default function ImportScreen() {
     ...linkOptions,
   ];
   const memoFixes = fixes.filter((f) => f.action === 'memo').length;
+  const ruleFixes = [...new Set(fixes.filter((f) => f.action === 'rule').map((f) => f.patch.memo ?? f.tx.memo))];
+  const ruleFixCount = fixes.filter((f) => f.action === 'rule').length;
   const movedFixes = fixes.filter((f) => f.action === 'move').length;
   const feeFixes = fixes.filter((f) => f.action === 'remove' && feeRefunds.has(f.row.line)).length;
   const removedFixes = fixes.filter((f) => f.action === 'remove').length - feeFixes;
@@ -485,6 +499,11 @@ export default function ImportScreen() {
               ) : null}
             </View>
           ) : null}
+          {selected.some((c) => c.input.reimbursement) ? (
+            <Text style={styles.hint}>
+              {`まとめて返してもらった入金 ${selected.filter((c) => c.input.reimbursement).length} 件は、受け取った額と合計が同じ立替（${[...new Set(selected.filter((c) => c.input.reimbursement).flatMap((c) => reimbursedAdvanceIds(c.input).map((id) => transactions.find((t) => t.id === id)?.memo ?? '')))].join('・')}）の回収としてつなぎ、精算済みにします。`}
+            </Text>
+          ) : null}
           {merged + relinked > 0 ? (
             <Text style={styles.hint}>
               {merged > 0
@@ -534,6 +553,9 @@ export default function ImportScreen() {
               {[
                 memoFixes > 0
                   ? `・${memoFixes} 件のメモを読みやすく直す（相手・店名を足す。「不明」は店名からカテゴリを選び、わからなければ「あとで記入」にする）`
+                  : null,
+                ruleFixCount > 0
+                  ? `・${ruleFixCount} 件を「${ruleFixes.join('」「')}」にそろえる（立替にする店は立替にします）`
                   : null,
                 movedFixes > 0 ? `・カードで払った ${movedFixes} 件を、そのカードの支出に移す` : null,
                 markFixes > 0
@@ -716,7 +738,9 @@ function CandidateRow({
         ? `定期の記録（${link.tx.memo} ${formatYen(link.tx.amount)}）を ${formatYen(row.amount)} に直す`
         : input.kind === 'transfer'
           ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
-          : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
+          : input.reimbursement
+            ? `立替の回収（${reimbursedAdvanceIds(input).length} 件の立替）`
+            : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}${input.advance ? '・立替' : ''}`;
   const skipLabel =
     skip === 'card'
       ? 'カード払い・'

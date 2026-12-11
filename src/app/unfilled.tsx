@@ -4,7 +4,15 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
 import { saveTransaction } from '@/data/repo';
-import { advanceTitle, openAdvances, peopleLabel, personFromMemo, reimbursableExpenses } from '@/lib/advance';
+import {
+  advanceGroups,
+  advanceTitle,
+  allocateReimbursement,
+  openAdvances,
+  peopleLabel,
+  personFromMemo,
+  reimbursableExpenses,
+} from '@/lib/advance';
 import { formatDate } from '@/lib/date';
 import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -53,6 +61,8 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
   const [reimbursing, setReimbursing] = useState(false);
   const [person, setPerson] = useState(personFromMemo(tx.memo) ?? '');
   const advances = tx.kind === 'income' ? openAdvances(transactions) : [];
+  // 同じ内容の立替（大学朝食など）を、まとめて返してもらったとき
+  const groups = tx.kind === 'income' ? advanceGroups(transactions, tx.date) : [];
   const expenses = tx.kind === 'income' ? reimbursableExpenses(transactions, tx.date) : [];
   const categoryName = (t: Transaction) => categories.find((c) => c.id === t.categoryId)?.name;
   const account = allAccounts.find((a) => a.id === tx.accountId);
@@ -74,6 +84,19 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
       categoryId: null,
       memo: memo.trim() || `立替の回収：${advance.memo || '立替'}${who ? `（${who}）` : ''}`,
       reimbursement: { advanceId: advance.id, person: who },
+    });
+  }
+
+  function reimburseGroup(memoOfGroup: string, list: Transaction[]) {
+    const { id: _id, createdAt: _createdAt, ...input } = tx;
+    const who = person.trim() || null;
+    const split = allocateReimbursement(list, tx.amount, transactions);
+    if (split.length === 0) return;
+    saveTransaction(tx, {
+      ...input,
+      categoryId: null,
+      memo: memo.trim() || `立替の回収：${memoOfGroup} ${split.length} 件${who ? `（${who}）` : ''}`,
+      reimbursement: { advanceId: split[0].advanceId, person: who, split },
     });
   }
 
@@ -114,6 +137,17 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
             placeholder="誰から（任意）"
             accessibilityLabel={`${formatDate(tx.date)} ${formatYen(tx.amount)} を誰から回収したか`}
           />
+          {groups.length > 0 ? <Text style={styles.label}>まとめて回収（古い順に、受け取った額まで）</Text> : null}
+          <ChipRow>
+            {groups.map((g) => (
+              <Chip
+                key={g.memo}
+                label={`${g.memo} ${g.advances.length} 件 ${formatYen(g.advances.reduce((sum, t) => sum + t.amount, 0))}（${advanceTitle(g.advances[0]).split(' ')[0]}〜${advanceTitle(g.advances[g.advances.length - 1]).split(' ')[0]}）をまとめて回収`}
+                selected={false}
+                onPress={() => reimburseGroup(g.memo, g.advances)}
+              />
+            ))}
+          </ChipRow>
           {advances.length > 0 ? <Text style={styles.label}>回収待ちの立替</Text> : null}
           <ChipRow>
             {advances.map((t) => (

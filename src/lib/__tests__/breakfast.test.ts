@@ -1,0 +1,181 @@
+import {
+  deleteTransaction,
+  importTransactions,
+  saveAccount,
+  saveTransaction,
+  seedData,
+  type AppData,
+} from '@/data/state';
+import { DEFAULT_CATEGORIES } from '@/lib/defaults';
+import type { Account, TransactionInput } from '@/types';
+import { advanceGroups, advanceSummary, allocateReimbursement, exactAdvanceRun, openAdvances } from '../advance';
+import { summarizeTransactions } from '../calc';
+import {
+  detectColumns,
+  groupReimbursement,
+  matchStatement,
+  parseCsv,
+  readStatement,
+  recordFixes,
+  rowMemo,
+  storeRule,
+  suggestTransaction,
+} from '../csvImport';
+import { buildTasks } from '../tasks';
+
+const acc = (id: string, name: string, type: Account['type'], balance = 0): Account => ({
+  id,
+  name,
+  type,
+  balance,
+  sortOrder: 0,
+  archived: false,
+});
+const sbi = acc('sbi', 'SBI新生銀行', 'bank', 100000);
+const pp = acc('pp', 'PayPay', 'other', 0);
+const ctx = { accounts: [sbi, pp], categories: DEFAULT_CATEGORIES };
+
+const read = (text: string, account: Account) => {
+  const rows = parseCsv(text);
+  return readStatement(rows, detectColumns(rows), account.type);
+};
+
+function breakfasts(): AppData {
+  let data = saveAccount(saveAccount(seedData(), sbi), pp);
+  const csv = [
+    '"取引日","摘要","出金金額","入金金額","残高","メモ"',
+    '"2026/12/11","ｷﾞﾝｻﾞｽｴﾋﾛ TCUﾖｺﾊﾏ","500","","98400",""',
+    '"2026/12/10","銀座スエヒロ　ＴＣＵ横浜キャンパス","400","","98900",""',
+    '"2026/12/09","GINZA SUEHIRO TCU","600","","99300",""',
+    '"2026/12/08","銀座スエヒロ TCU横浜キャンパス","100","","99900",""',
+  ].join('\n');
+  const rows = read(csv, sbi);
+  const inputs = rows.map((r) => suggestTransaction(r, sbi, ctx));
+  return importTransactions(data, 'sbi', inputs, { balance: null }, 1);
+}
+
+describe('大学朝食（銀座スエヒロ TCU横浜キャンパス）', () => {
+  it('明細の書き方が違っても「大学朝食」・食費・立替にする', () => {
+    for (const text of ['銀座スエヒロ TCU横浜キャンパス', 'ｷﾞﾝｻﾞｽｴﾋﾛ TCUﾖｺﾊﾏ', 'GINZA SUEHIRO', 'QP/ｷﾞﾝｻﾞ ｽｴﾋﾛ']) {
+      expect(storeRule(text)?.memo).toBe('大学朝食');
+      expect(rowMemo({ description: text, counterparty: undefined })).toBe('大学朝食');
+    }
+    expect(storeRule('すき家')).toBeNull();
+    const data = breakfasts();
+    const list = data.transactions;
+    expect(list).toHaveLength(4);
+    for (const t of list) {
+      expect(t).toMatchObject({ kind: 'expense', memo: '大学朝食', categoryId: 'food' });
+      expect(t.advance).toEqual({ people: [], settled: false, ownAmount: null });
+    }
+  });
+
+  it('やること：大学朝食の立替は 1 つにまとめて出す', () => {
+    const tasks = buildTasks(breakfasts(), '2026-12-11').filter((t) => t.kind === 'advance');
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].title).toBe('立替の回収待ち：大学朝食 4 件 ¥1,600');
+  });
+
+  it('PayPay でまとめて受け取った額と合計が同じなら、自動で回収につなぎ精算済みにする', () => {
+    let data = breakfasts();
+    const csv = [
+      '取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号',
+      '2026/12/12 21:00:00,-,"1,500",-,-,-,JP,受け取った金額,たろう,PayPay残高,-,-,101',
+      '2026/12/12 22:00:00,-,999,-,-,-,JP,受け取った金額,じろう,PayPay残高,-,-,102',
+    ].join('\n');
+    const rows = read(csv, pp);
+    const used = new Set<string>();
+    const inputs = rows.map((r) => {
+      const s = suggestTransaction(r, pp, ctx);
+      return groupReimbursement(r, s, data.transactions, used) ?? s;
+    });
+    // 12/9〜12/11（600+400+500）が ¥1,500。¥999 はどれとも合わない
+    expect(inputs[0].reimbursement?.split?.map((s) => s.amount)).toEqual([600, 400, 500]);
+    expect(inputs[0].memo).toBe('立替の回収：大学朝食 3 件（たろう）');
+    expect(inputs[1].reimbursement).toBeFalsy();
+    data = importTransactions(data, 'pp', inputs, { balance: null }, 2);
+    const advances = data.transactions.filter((t) => t.memo === '大学朝食');
+    const settled = advances.filter((t) => t.advance?.settled);
+    expect(settled.map((t) => t.amount).sort()).toEqual([400, 500, 600]);
+    expect(settled.every((t) => t.advance?.ownAmount === 0)).toBe(true);
+    // 12/8 の ¥100 は回収待ちのまま
+    expect(openAdvances(data.transactions).map((t) => t.amount)).toEqual([100]);
+    for (const t of settled) expect(advanceSummary(t, data.transactions).reimbursed).toBe(t.amount);
+    // 家計簿：回収した 3 件は自分の分 0 円、回収は収入に入れない（999 円の収入だけ）
+    const sum = summarizeTransactions(data.transactions);
+    expect(sum.expense).toBe(100);
+    expect(sum.income).toBe(999);
+    expect(data.accounts.find((a) => a.id === 'pp')?.balance).toBe(2499);
+  });
+
+  it('あとで記入から：古い順に受け取った額まで割り当て、足りない分は回収待ちのまま', () => {
+    let data = breakfasts();
+    const groups = advanceGroups(data.transactions, '2026-12-12');
+    expect(groups.map((g) => [g.memo, g.advances.length])).toEqual([['大学朝食', 4]]);
+    const split = allocateReimbursement(groups[0].advances, 1000, data.transactions);
+    expect(split.map((s) => s.amount)).toEqual([100, 600, 300]);
+    const income: TransactionInput = {
+      kind: 'income',
+      amount: 1000,
+      categoryId: null,
+      accountId: 'pp',
+      toAccountId: null,
+      date: '2026-12-12',
+      memo: '立替の回収：大学朝食',
+      reimbursement: { advanceId: split[0].advanceId, person: null, split },
+    };
+    data = saveTransaction(data, null, income, 5);
+    const byAmount = (n: number) => data.transactions.find((t) => t.memo === '大学朝食' && t.amount === n)!;
+    expect(byAmount(100).advance?.settled).toBe(true);
+    expect(byAmount(600).advance?.settled).toBe(true);
+    expect(byAmount(400).advance?.settled).toBe(false);
+    expect(advanceSummary(byAmount(400), data.transactions).reimbursed).toBe(300);
+    // 次の回収は、残りの ¥100 から
+    expect(exactAdvanceRun(data.transactions, '大学朝食', '2026-12-19', 600)).toBeNull();
+    const next = allocateReimbursement(openAdvances(data.transactions), 600, data.transactions);
+    expect(next.map((s) => s.amount)).toEqual([100, 500]);
+    // 回収の記録を消すと、つながりが外れて自分の分は全額に戻る
+    const record = data.transactions.find((t) => t.kind === 'income')!;
+    data = deleteTransaction(data, record);
+    expect(advanceSummary(byAmount(600), data.transactions).reimbursed).toBe(0);
+    expect(byAmount(600).advance?.ownAmount).toBe(600);
+  });
+
+  it('前に取り込んだ・手で入れたスエヒロの記録は、大学朝食の立替にそろえる案', () => {
+    let data = saveAccount(seedData(), sbi);
+    data = saveTransaction(data, null, {
+      kind: 'expense',
+      amount: 500,
+      categoryId: 'unknown',
+      accountId: 'sbi',
+      toAccountId: null,
+      date: '2026-12-11',
+      memo: '銀座スエヒロ TCU横浜キャンパス',
+    });
+    data = saveTransaction(data, null, {
+      kind: 'expense',
+      amount: 400,
+      categoryId: 'food',
+      accountId: 'sbi',
+      toAccountId: null,
+      date: '2026-12-10',
+      memo: '大学朝食',
+    });
+    const rows = read(
+      [
+        '"取引日","摘要","出金金額","入金金額","残高","メモ"',
+        '"2026/12/11","銀座スエヒロ TCU横浜キャンパス","500","","98400",""',
+        '"2026/12/10","ｷﾞﾝｻﾞｽｴﾋﾛ","400","","98900",""',
+      ].join('\n'),
+      sbi,
+    );
+    const matched = matchStatement(rows, 'sbi', data.transactions);
+    const fixes = recordFixes(rows, sbi, matched, data.transactions, ctx);
+    expect(
+      fixes.map((f) => [f.action, f.patch.memo ?? f.tx.memo, f.patch.categoryId ?? f.tx.categoryId, !!f.patch.advance]),
+    ).toEqual([
+      ['rule', '大学朝食', 'food', true],
+      ['rule', '大学朝食', 'food', true],
+    ]);
+  });
+});

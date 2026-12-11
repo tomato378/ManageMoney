@@ -1,5 +1,6 @@
 import type { Account, AccountType, Category, PaymentMethod, Transaction, TransactionInput } from '@/types';
 import { UNFILLED_CATEGORY_ID, UNFILLED_INCOME_CATEGORY_ID, UNKNOWN_CATEGORY_ID } from './defaults';
+import { exactAdvanceRun, personFromMemo } from './advance';
 import { guessCategoryId } from './receipt';
 import { mentionsSubscription } from './subscription';
 
@@ -563,6 +564,52 @@ const CARD_DEBITS: { text: RegExp; card: RegExp }[] = [
   { text: /^セゾン$/, card: /セゾン|saison/i },
   { text: /^ミツイスミトモカ[ーｰ-]?ド/, card: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i },
 ];
+/**
+ * 決まった店の明細の書き方（明細ごとに書き方が違っても、店の名前で当てる）。
+ * memo：メモ、categoryId：カテゴリ、advance：立替にする（あとでまとめて返してもらう）
+ */
+export const STORE_RULES: { test: RegExp; memo: string; categoryId: string; advance: boolean }[] = [
+  // 銀座スエヒロ TCU横浜キャンパス（大学の食堂の朝食。1 週間分を PayPay でまとめて返してもらう）
+  { test: /スエヒロ|suehiro/i, memo: '大学朝食', categoryId: 'food', advance: true },
+];
+
+/** 明細の内容に当てはまる、決まった店の書き方 */
+export function storeRule(text: string): (typeof STORE_RULES)[number] | null {
+  const t = normalize(text);
+  return STORE_RULES.find((r) => r.test.test(t)) ?? null;
+}
+
+/**
+ * 立替にする店（大学朝食など）の立替を、まとめて返してもらった入金（PayPay の「受け取った」など）。
+ * 受け取った額とちょうど同じになる、続いた日付のまだ回収していない立替があれば、その回収にする。
+ * used：同じ取り込みのほかの行でつないだ立替（二重につながない）
+ */
+export function groupReimbursement(
+  row: StatementRow,
+  input: TransactionInput,
+  transactions: Transaction[],
+  used: Set<string>,
+): TransactionInput | null {
+  if (row.direction !== 'in' || input.kind !== 'income' || input.reimbursement) return null;
+  for (const rule of STORE_RULES) {
+    if (!rule.advance) continue;
+    const run = exactAdvanceRun(transactions, rule.memo, row.date, row.amount, used);
+    if (!run) continue;
+    const person = personFromMemo(input.memo);
+    return {
+      ...input,
+      categoryId: null,
+      memo: `立替の回収：${rule.memo} ${run.length} 件${person ? `（${person}）` : ''}`,
+      reimbursement: {
+        advanceId: run[0].id,
+        person,
+        split: run.map((t) => ({ advanceId: t.id, amount: t.amount })),
+      },
+    };
+  }
+  return null;
+}
+
 /** 2 つの口座の間のお金の動き（自分あての送金・チャージ・振替）らしい内容 */
 const TRANSFER_HINT = /ことら|^CT |振込|振替|送金|チャージ|paypay/i;
 
@@ -591,6 +638,8 @@ export function cleanText(text: string, cardStyle = false): string {
  * - QUICPay の「QP/」、Olive デビットの「V123456 店名／iD」（店名なしは「デビット払い」）、振込の相手先の末尾の番号を外す
  */
 export function rowMemo(row: Pick<StatementRow, 'description' | 'counterparty'>, accountType?: AccountType): string {
+  const rule = storeRule(`${row.description} ${row.counterparty ?? ''}`);
+  if (rule) return rule.memo;
   let description = cleanText(row.description, accountType === 'credit').replace(/^QP\//i, '');
   const debit = description.match(/^V\d{4,}(?: (.+?))?(?: ?\/ ?iD)?$/i);
   if (debit) description = debit[1]?.trim() || 'デビット払い';
@@ -743,6 +792,17 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
         if (paypay) return transferTo(paypay);
       }
     }
+    // 決まった店（大学朝食など）：メモ・カテゴリ・立替
+    const rule = storeRule(text);
+    if (rule) {
+      const category = ctx.categories.some((c) => c.id === rule.categoryId) ? rule.categoryId : null;
+      return {
+        ...base,
+        kind: 'expense',
+        categoryId: category ?? guessCategoryId(text, ctx.categories),
+        ...(rule.advance ? { advance: { people: [], settled: false, ownAmount: null } } : {}),
+      };
+    }
     const fixedCategory = FEE.test(clean)
       ? (categoryNamed(ctx, 'expense', /手数料/) ?? 'other-expense')
       : TAX.test(clean)
@@ -890,8 +950,11 @@ export function mergedTransfer(
 export interface RecordFix {
   tx: Transaction;
   row: StatementRow;
-  /** memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける */
-  action: 'memo' | 'move' | 'remove' | 'mark';
+  /**
+   * memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける、
+   * rule：決まった店（大学朝食など）のメモ・カテゴリ・立替にそろえる
+   */
+  action: 'memo' | 'move' | 'remove' | 'mark' | 'rule';
   patch: Partial<TransactionInput>;
 }
 
@@ -936,6 +999,19 @@ export function recordFixes(
     if (!tx || tx.auto || used.has(tx.id)) continue;
     const memo = (tx.memo ?? '').trim();
     const fromOldImport = memo === row.description.trim();
+    // 決まった店（大学朝食など）：前に取り込んだ・手で入れた同じ店の記録を、メモ・カテゴリ・立替にそろえる
+    const rule = tx.kind === 'expense' ? storeRule(rowText(row, account.type)) : null;
+    if (rule && (memo === '' || memo === rule.memo || fromOldImport || storeRule(memo))) {
+      const patch: Partial<TransactionInput> = {};
+      if (memo !== rule.memo) patch.memo = rule.memo;
+      if (tx.categoryId !== rule.categoryId && has(rule.categoryId)) patch.categoryId = rule.categoryId;
+      if (rule.advance && !tx.advance) patch.advance = { people: [], settled: false, ownAmount: null };
+      if (Object.keys(patch).length > 0) {
+        used.add(tx.id);
+        fixes.push({ tx, row, action: 'rule', patch });
+        continue;
+      }
+    }
     const next = rowMemo(row, account.type);
     const memoChange = !!next && next !== memo && (memo === '' || fromOldImport);
     // 前の取り込みで入った記録（目印が無い）には、明細から取り込んだ印を付ける
