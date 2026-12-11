@@ -14,6 +14,10 @@ export function archiveAccount(id: string) {
   update((d) => state.archiveAccount(d, id));
 }
 
+export function restoreAccount(id: string, todayDate: string) {
+  update((d) => state.restoreAccount(d, id, todayDate));
+}
+
 export function savePaymentMethod(method: WithOptionalId<PaymentMethod>) {
   update((d) => state.savePaymentMethod(d, method));
 }

@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
+import { restoreAccount } from '@/data/repo';
 import { totalAssets, totalsByAccountType } from '@/lib/calc';
 import { nextPayment } from '@/lib/cardBilling';
 import { today } from '@/lib/date';
@@ -9,11 +10,29 @@ import { balanceCheckReason } from '@/lib/tasks';
 import { formatYen } from '@/lib/money';
 import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
+import { confirmAsync, notify } from '@/ui/dialog';
 import { AssetTrendCard } from '@/ui/AssetTrend';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
-  const { accounts, paymentMethods, transactions } = useData();
+  const { accounts, allAccounts, paymentMethods, transactions } = useData();
+  const archived = allAccounts.filter((a) => a.archived);
+
+  /** 削除した口座を戻す（取引は残っているので、戻すと残高・一覧にまた出る） */
+  async function restore(id: string) {
+    const account = allAccounts.find((a) => a.id === id);
+    if (!account) return;
+    const ok = await confirmAsync(
+      `「${account.name}」を戻しますか？`,
+      `資産の一覧と総資産にまた入ります（残高 ${formatYen(account.balance)}）。`,
+    );
+    if (!ok) return;
+    restoreAccount(id, today());
+    notify(
+      `「${account.name}」を戻しました`,
+      `削除していたあいだの${account.type === 'credit' ? '未払い額' : '残高'}は動いていないので、口座の画面で今の額と合っているか確かめてください。`,
+    );
+  }
   /** 自動振替を設定したカードの「次回 1/10 ¥5,000（銀行から）」 */
   const billingLine = (id: string) => {
     const account = accounts.find((a) => a.id === id);
@@ -62,6 +81,30 @@ export default function AccountsScreen() {
         <Text style={styles.hint}>
           証券や暗号資産など値動きがあるものは、口座をタップして現在の評価額に書き換えてください。
         </Text>
+
+        {archived.length > 0 ? (
+          <Card>
+            <SectionTitle title="削除した口座" />
+            <Text style={styles.cardHint}>
+              削除した口座は、過去の取引のために残しています。「戻す」で資産の一覧にまた出せます。
+            </Text>
+            {archived.map((a) => (
+              <Row
+                key={a.id}
+                left={
+                  <IconBadge
+                    icon={ACCOUNT_TYPES.find((t) => t.type === a.type)?.icon ?? 'wallet'}
+                    color={colors.subText}
+                  />
+                }
+                title={a.name}
+                subtitle={`${ACCOUNT_TYPES.find((t) => t.type === a.type)?.label ?? ''}・残高 ${formatYen(a.balance)}`}
+                onPress={() => restore(a.id)}
+                right={<Text style={styles.restore}>戻す</Text>}
+              />
+            ))}
+          </Card>
+        ) : null}
 
         <Card>
           <SectionTitle
@@ -114,4 +157,5 @@ const styles = StyleSheet.create({
   label: { fontSize: 13, color: colors.subText },
   hint: { fontSize: 12, color: colors.subText, paddingHorizontal: spacing.xs },
   cardHint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
+  restore: { fontSize: 14, color: colors.primary, fontWeight: '600' },
 });

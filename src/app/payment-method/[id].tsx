@@ -5,8 +5,9 @@ import { StyleSheet, Text } from 'react-native';
 import { useData } from '@/data/DataProvider';
 import { archivePaymentMethod, savePaymentMethod } from '@/data/repo';
 import { PAYMENT_BRANDS, PAYMENT_METHOD_KINDS } from '@/lib/defaults';
+import { creditMethodWarning } from '@/lib/tasks';
 import type { PaymentMethodKind } from '@/types';
-import { Button, Chip, ChipRow, Field, Input, Screen } from '@/ui/components';
+import { Button, Chip, ChipRow, Field, Input, Screen, TextLink } from '@/ui/components';
 import { confirmAsync, notify } from '@/ui/dialog';
 import { colors } from '@/ui/theme';
 
@@ -27,6 +28,9 @@ export default function PaymentMethodEditScreen() {
     existing?.accountId ?? accounts.find((a) => a.type === 'credit')?.id ?? null,
   );
   const [cardLast4, setCardLast4] = useState(existing?.cardLast4 ?? initialLast4 ?? '');
+  const linked = accounts.find((a) => a.id === accountId);
+  // クレジットなのに銀行などに結びついている（使った日にすぐ残高が減り、カードの請求と二重になる）
+  const creditOnBank = kind === 'credit' && !!linked && linked.type !== 'credit';
 
   /** ブランドを選ぶと種類も合わせ、名前が空ならブランド名を入れる */
   function chooseBrand(value: string) {
@@ -40,7 +44,7 @@ export default function PaymentMethodEditScreen() {
     if (!name.trim()) setName(value);
   }
 
-  function save() {
+  async function save() {
     if (!name.trim()) {
       notify('支払い方法の名前を入力してください', '例：「QUICPay（JCB）」「Olive デビット」');
       return;
@@ -53,6 +57,15 @@ export default function PaymentMethodEditScreen() {
     const usedBy = paymentMethods.find((m) => m.id !== existing?.id && last4 && m.cardLast4 === last4);
     if (usedBy) {
       notify(`下4桁 ${last4} は「${usedBy.name}」に登録されています`);
+      return;
+    }
+    if (
+      creditOnBank &&
+      !(await confirmAsync(
+        `クレジットなのに「${linked!.name}」に結びつけますか？`,
+        `${creditMethodWarning(linked!.name)}。`,
+      ))
+    ) {
       return;
     }
     savePaymentMethod({
@@ -74,8 +87,6 @@ export default function PaymentMethodEditScreen() {
     archivePaymentMethod(existing.id);
     router.back();
   }
-
-  const linked = accounts.find((a) => a.id === accountId);
 
   return (
     <Screen>
@@ -121,6 +132,17 @@ export default function PaymentMethodEditScreen() {
               : `使うと「${linked.name}」の残高から減ります。`
             : 'この支払い方法で払ったお金が出ていく口座を選んでください（資産タブで口座を追加できます）。'}
         </Text>
+        {creditOnBank ? (
+          <>
+            <Text style={styles.warning}>
+              ⚠️ クレジットなのに「{linked.name}」に結びついています。{creditMethodWarning(linked.name)}。
+            </Text>
+            <TextLink
+              title="＋ クレジットカードの口座を作る"
+              onPress={() => router.push({ pathname: '/account/[id]', params: { id: 'new', type: 'credit' } })}
+            />
+          </>
+        ) : null}
       </Field>
       {kind !== 'cash' ? (
         <Field label="カード番号の下4桁（任意）">
@@ -144,4 +166,5 @@ export default function PaymentMethodEditScreen() {
 
 const styles = StyleSheet.create({
   hint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
+  warning: { fontSize: 13, color: colors.danger, lineHeight: 19, fontWeight: '600' },
 });

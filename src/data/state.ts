@@ -164,6 +164,29 @@ export function confirmBalance(
   };
 }
 
+/**
+ * 削除（アーカイブ）した口座を戻す。カードの自動振替は、戻した日より前の支払日をさかのぼって記録しない
+ */
+function restartBilling(billing: CardBilling, todayDate: string): CardBilling {
+  const started = withBillingStart(billing, todayDate);
+  return started.settledThrough > billing.settledThrough ? started : billing;
+}
+
+export function restoreAccount(data: AppData, id: string, todayDate: string): AppData {
+  return {
+    ...data,
+    accounts: data.accounts.map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            archived: false,
+            billing: a.billing ? restartBilling(a.billing, todayDate) : a.billing,
+          }
+        : a,
+    ),
+  };
+}
+
 export function saveAccount(data: AppData, account: WithOptionalId<Account>): AppData {
   return { ...data, accounts: upsert(data.accounts, { ...account, id: account.id ?? newId() }) };
 }

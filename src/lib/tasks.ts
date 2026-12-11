@@ -38,6 +38,11 @@ export function nextMonthlyCheck(checkedAt: string): string {
   return dayOf(addMonths(monthOf(checkedAt), 1), Number(checkedAt.slice(8, 10)));
 }
 
+/** クレジットの支払い方法を、カード以外（銀行など）の口座に結びつけたときの注意 */
+export function creditMethodWarning(accountName: string): string {
+  return `使った日にすぐ${accountName}の残高が減り、あとで銀行から引き落とされるカードの請求と二重になります。クレジットカードの口座（資産タブ → 口座を追加 → クレジットカード）に結びつけてください。デビットカードなら、種類を「デビット」にしてください`;
+}
+
 /** 残高の確認が必要なら、その理由（不要なら null） */
 export function balanceCheckReason(account: Account, accounts: Account[], today: string): string | null {
   if (account.archived || !BALANCE_CHECK_TYPES.includes(account.type)) return null;
@@ -182,6 +187,18 @@ export function buildTasks(
       title: `${method.name}の引き落とし口座が設定されていません`,
       detail: '支払った金額がどの口座の残高から減るかを決めます',
       href: `/payment-method/${method.id}`,
+    });
+  }
+  for (const method of methods) {
+    const linked = accounts.find((a) => a.id === method.accountId);
+    if (method.kind !== 'credit' || !linked || linked.type === 'credit') continue;
+    setup.push({
+      id: `setup:credit-method:${method.id}`,
+      kind: 'setup',
+      title: `支払い方法「${method.name}」（クレジット）が${linked.name}に結びついています`,
+      detail: creditMethodWarning(linked.name),
+      href: `/payment-method/${method.id}`,
+      dismissible: true,
     });
   }
   for (const card of accounts.filter((a) => a.type === 'credit')) {
