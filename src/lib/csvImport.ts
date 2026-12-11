@@ -559,11 +559,117 @@ const FEE = /手数料/;
 const TAX = /^(国税|地方税|住民税|所得税)$/;
 const INTEREST = /利息/;
 const TIME_DEPOSIT = /満期|定期/;
-/** 銀行の明細に出るカード会社の引き落とし（内容 → カードの口座の名前） */
-const CARD_DEBITS: { text: RegExp; card: RegExp }[] = [
-  { text: /^セゾン$/, card: /セゾン|saison/i },
-  { text: /^ミツイスミトモカ[ーｰ-]?ド/, card: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i },
+/**
+ * 銀行の明細に出るカード会社の引き落とし（クレジット支払い）。
+ * text：明細の内容（NFKC・長音をそろえたもの）、card：カードの口座の名前、name：口座が無いときに作るカードの名前
+ */
+export const CARD_COMPANIES: { text: RegExp; card: RegExp; name: string }[] = [
+  { text: /^セゾン$|クレデ[ィイ]セゾン|セゾンカード/, card: /セゾン|saison/i, name: 'セゾンカード' },
+  {
+    text: /^ミツイスミトモカード|^smbcカード|三井住友カード/i,
+    card: /olive|オリーブ|三井住友カード|三井住友visa|vpass/i,
+    name: '三井住友カード',
+  },
+  { text: /ラクテンカード|楽天カード/, card: /楽天カード|rakuten/i, name: '楽天カード' },
+  { text: /ペイペイカード|paypayカード|ヤフーカード/i, card: /paypayカード|ペイペイカード/i, name: 'PayPayカード' },
+  { text: /^jcb|ジエーシービー|ジェーシービー/i, card: /jcb/i, name: 'JCBカード' },
+  { text: /イオンクレジツト|イオンクレジット|イオンカード/, card: /イオン|aeon/i, name: 'イオンカード' },
+  { text: /エポス/, card: /エポス|epos/i, name: 'エポスカード' },
+  { text: /ビユーカード|ビューカード/, card: /ビュー|view/i, name: 'ビューカード' },
+  {
+    text: /アメリカンエキスプレス|アメリカン・エキスプレス|amex|アメツクス|アメックス/i,
+    card: /アメックス|amex|アメリカン/i,
+    name: 'アメックス',
+  },
+  { text: /^オリコ|orico/i, card: /オリコ|orico/i, name: 'オリコカード' },
+  { text: /ニコス|nicos|mufgカード/i, card: /ニコス|nicos|mufg|三菱ufj/i, name: '三菱UFJカード' },
+  { text: /^ユーシーカード|^ucカード/i, card: /^uc|ucカード/i, name: 'UCカード' },
+  { text: /ジヤツクス|ジャックス|jaccs/i, card: /ジャックス|jaccs/i, name: 'ジャックス' },
+  { text: /アプラス|aplus/i, card: /アプラス|aplus/i, name: 'アプラス' },
+  { text: /セデイナ|セディナ|cedyna/i, card: /セディナ|cedyna/i, name: 'セディナ' },
+  { text: /ライフカード/, card: /ライフカード|lifeカード/i, name: 'ライフカード' },
+  { text: /ドコモカード|^dカード/i, card: /dカード|ドコモ/i, name: 'dカード' },
 ];
+
+/** 銀行の明細の出金の内容から、引き落としたカード会社（クレジット支払い）。わからなければ null */
+export function cardCompanyOf(description: string): (typeof CARD_COMPANIES)[number] | null {
+  const t = cleanText(description).replace(/[-ｰ]/g, 'ー').replace(/\s/g, '');
+  return CARD_COMPANIES.find((c) => c.text.test(t)) ?? null;
+}
+
+/** カードの明細の合計と照らし合わせる、銀行からのクレジット支払いを探す期間（明細の最後の利用日から何日後まで） */
+export const CARD_PAYMENT_WINDOW_DAYS = 75;
+
+export interface CardPaymentCheck {
+  /** 明細の請求額（無ければ読み取った行の合計） */
+  total: number;
+  /** 照らし合わせたクレジット支払い（銀行 → このカード） */
+  payment: Transaction | null;
+  matched: boolean;
+}
+
+/**
+ * カードの明細の合計と、銀行の明細から取り込んだクレジット支払いを照らし合わせる。
+ * 明細の期間〜最後の利用日の 75 日後までの支払いで、同じ額のものがあれば「合っている」。
+ * 無ければ、最後の利用日より後でいちばん近い支払いと比べる（無ければ payment は null）
+ */
+export function checkCardPayment(
+  rows: StatementRow[],
+  statedTotal: number | null,
+  card: Account,
+  transactions: Transaction[],
+  accounts: Account[],
+): CardPaymentCheck | null {
+  if (card.type !== 'credit' || rows.length === 0) return null;
+  const total = statedTotal ?? rows.reduce((t, r) => t + (r.direction === 'out' ? r.amount : -r.amount), 0);
+  const dates = rows.map((r) => r.date).sort();
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  const typeOf = (id: string | null) => accounts.find((a) => a.id === id)?.type;
+  const payments = transactions
+    .filter(
+      (t) =>
+        t.kind === 'transfer' &&
+        t.toAccountId === card.id &&
+        typeOf(t.accountId) !== 'credit' &&
+        t.date >= first &&
+        daysBetween(t.date, last) <= CARD_PAYMENT_WINDOW_DAYS,
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const same = payments.find((t) => t.amount === total);
+  if (same) return { total, payment: same, matched: true };
+  const after = payments.find((t) => t.date > last) ?? null;
+  return { total, payment: after, matched: false };
+}
+
+/** 新しく作るカードの口座の仮の ID（取り込むときに本当の ID にする） */
+export const NEW_CARD_PREFIX = 'new-card:';
+
+/**
+ * 銀行の明細にクレジット支払いがあるのに、アプリにそのカードの口座が無いカード会社。
+ * 取り込むときにカードの口座を作り、クレジット支払い（銀行 → カードの資金移動）にする。収支には入らない
+ */
+export function missingCardAccounts(rows: StatementRow[], account: Account, accounts: Account[]): Account[] {
+  if (account.type === 'credit') return [];
+  const cards = accounts.filter((a) => a.type === 'credit' && !a.archived);
+  const result: Account[] = [];
+  for (const row of rows) {
+    if (row.direction !== 'out') continue;
+    const company = cardCompanyOf(row.description);
+    if (!company) continue;
+    if (cards.some((a) => company.card.test(a.name) || company.card.test(normalize(a.name)))) continue;
+    if (result.some((a) => a.name === company.name)) continue;
+    result.push({
+      id: `${NEW_CARD_PREFIX}${company.name}`,
+      name: company.name,
+      type: 'credit',
+      balance: 0,
+      sortOrder: 1000 + result.length,
+      archived: false,
+    });
+  }
+  return result;
+}
 /**
  * 決まった店の明細の書き方（明細ごとに書き方が違っても、店の名前で当てる）。
  * memo：メモ、categoryId：カテゴリ、advance：立替にする（あとでまとめて返してもらう）
@@ -777,9 +883,9 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
       // ATM での引き出しは、財布への資金移動（ATM の手数料は除く）
       if (cash && !FEE.test(clean) && (ATM.test(clean) || ATM.test(row.description))) return transferTo(cash);
       // カード会社の引き落とし・カードの請求の支払いは、カードへの資金移動
-      for (const debit of CARD_DEBITS) {
-        if (!debit.text.test(clean)) continue;
-        const card = accountNamed(ctx, ['credit'], debit.card, account.id);
+      const company = cardCompanyOf(row.description);
+      if (company) {
+        const card = accountNamed(ctx, ['credit'], company.card, account.id);
         if (card) return transferTo(card);
       }
       if (CARD_BILL.test(text)) {

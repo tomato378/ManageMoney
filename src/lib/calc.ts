@@ -165,3 +165,31 @@ export function goalProgress(goal: Goal, accounts: Account[], todayDate: string)
 export function sortCategories(categories: Category[]): Category[] {
   return [...categories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'ja'));
 }
+
+/**
+ * クレジット支払い：銀行などからクレジットカードへの資金移動（カードの引き落とし）。
+ * 収支には入れない（使った内容はカードの支出として記録する）
+ */
+export function isCardPayment(tx: Transaction, typeOf: (id: string | null) => AccountType | undefined): boolean {
+  return tx.kind === 'transfer' && typeOf(tx.toAccountId) === 'credit' && typeOf(tx.accountId) !== 'credit';
+}
+
+export interface CardPaymentTotal {
+  cardAccountId: string;
+  amount: number;
+  count: number;
+}
+
+/** その月のクレジット支払い（カードごとの合計。多い順） */
+export function cardPaymentTotals(txs: Transaction[], accounts: Account[]): CardPaymentTotal[] {
+  const typeOf = (id: string | null) => accounts.find((a) => a.id === id)?.type;
+  const totals = new Map<string, CardPaymentTotal>();
+  for (const tx of txs) {
+    if (!isCardPayment(tx, typeOf) || !tx.toAccountId) continue;
+    const t = totals.get(tx.toAccountId) ?? { cardAccountId: tx.toAccountId, amount: 0, count: 0 };
+    t.amount += tx.amount;
+    t.count += 1;
+    totals.set(tx.toAccountId, t);
+  }
+  return [...totals.values()].sort((a, b) => b.amount - a.amount);
+}

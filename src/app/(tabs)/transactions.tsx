@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { PieChart } from 'react-native-gifted-charts';
 
 import { useData, useMonthTransactions } from '@/data/DataProvider';
-import { expenseByCategory, summarizeTransactions } from '@/lib/calc';
+import { cardPaymentTotals, expenseByCategory, summarizeTransactions } from '@/lib/calc';
 import { addMonths, formatDate, formatMonth, monthOf } from '@/lib/date';
 import { isUnfilled } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
@@ -149,6 +149,8 @@ function MonthDetail({
 }) {
   const [source, setSource] = useState<Source>('all');
   const summary = summarizeTransactions(txs);
+  // その月のクレジット支払い（銀行からカードへ。収支には入れない）
+  const cardTotals = cardPaymentTotals(txs, accounts);
   const byCategory = expenseByCategory(txs);
   const pieData = byCategory.map((t) => {
     const category = categories.find((c) => c.id === t.categoryId);
@@ -186,6 +188,15 @@ function MonthDetail({
             <Amount value={summary.net} />
           </View>
         </View>
+        {cardTotals.length > 0 ? (
+          <Text style={styles.cardPayment}>
+            {`クレジット支払い ${formatYen(cardTotals.reduce((sum, t) => sum + t.amount, 0))}（${cardTotals
+              .map((t) => `${accounts.find((a) => a.id === t.cardAccountId)?.name ?? 'カード'} ${formatYen(t.amount)}`)
+              .join(
+                '・',
+              )}）。銀行からカードに払った額で、収支には入れていません（使った内容はカードの支出として入ります）。`}
+          </Text>
+        ) : null}
       </Card>
 
       {trend}
@@ -290,6 +301,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   monthText: { fontSize: 17, fontWeight: '700', color: colors.text },
+  cardPayment: { marginTop: spacing.sm, fontSize: 12, color: colors.subText, lineHeight: 18 },
   summaryRow: { flexDirection: 'row' },
   summaryItem: { flex: 1, gap: 2 },
   label: { fontSize: 12, color: colors.subText },

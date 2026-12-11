@@ -22,6 +22,9 @@ import {
   recordFixes,
   importKeyOf,
   skipReason,
+  checkCardPayment,
+  missingCardAccounts,
+  NEW_CARD_PREFIX,
   groupReimbursement,
   feeRefundLines,
   statementTotal,
@@ -36,7 +39,7 @@ import { reimbursedAdvanceIds } from '@/lib/advance';
 import { formatDate } from '@/lib/date';
 import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
-import type { Account, TransactionInput, TransactionKind } from '@/types';
+import type { Account, Transaction, TransactionInput, TransactionKind } from '@/types';
 import { Button, Card, Chip, ChipRow, Empty, Field, Screen, Segmented, SectionTitle, TextLink } from '@/ui/components';
 import { notify } from '@/ui/dialog';
 import { colors, spacing } from '@/ui/theme';
@@ -131,7 +134,9 @@ export default function ImportScreen() {
 
   // アプリの記録と突き合わせ（同じ金額・向き、日付は ±3 日まで。1 つの取引は 1 行にだけ当てる）、画面で変えた内容を重ねる
   const matched = account ? matchStatement(statement, account.id, transactions) : new Map();
-  const ctx = { accounts, categories, paymentMethods };
+  // 銀行の明細のクレジット支払いで、アプリにまだ無いカードの口座（取り込むときに作る）
+  const newCards = account ? missingCardAccounts(statement, account, accounts) : [];
+  const ctx = { accounts: [...accounts, ...newCards], categories, paymentMethods };
   // 1 つの記録は 1 行にだけ当てる（突き合わせで当たった記録・ほかの行でまとめた記録は使わない）
   const used = new Set<string>([...matched.values()].map((t) => t.id));
   const feeRefunds = feeRefundLines(statement);
@@ -220,8 +225,22 @@ export default function ImportScreen() {
   // 明細に書かれた請求額と、読み取った行の合計（カードの明細。読み漏れの確認）
   const total = mapping && account?.type === 'credit' ? statementTotal(rows, mapping) : null;
   const readTotal = statement.reduce((t, r) => t + (r.direction === 'out' ? r.amount : -r.amount), 0);
+  // カードの明細の合計と、銀行の明細から取り込んだクレジット支払い（銀行 → このカード）
+  const paymentCheck = account ? checkCardPayment(statement, total, account, transactions, data.allAccounts) : null;
+  const fromName = (t: Transaction | null) => data.allAccounts.find((a) => a.id === t?.accountId)?.name ?? '銀行';
   // 前の取り込みで足りなかった記録を直す（相手・店名をメモに足す、カード払い・ポイントの記録を移す・消す）
   const fixes = account ? recordFixes(statement, account, matched, transactions, ctx) : [];
+  // 取り込む行で使う、新しく作るカードの口座
+  const usedNewCards = newCards.filter((card) =>
+    created.some((c) => c.input.toAccountId === card.id || c.input.accountId === card.id),
+  );
+  const cardPayments = created.filter(
+    (c) =>
+      c.input.kind === 'transfer' &&
+      c.row.direction === 'out' &&
+      account?.type !== 'credit' &&
+      ctx.accounts.find((a) => a.id === c.input.toAccountId)?.type === 'credit',
+  );
   const fixOptions = [
     ...(applyFixes ? fixes.map((f) => ({ id: f.tx.id, patch: f.action === 'remove' ? null : f.patch })) : []),
     ...linkOptions,
@@ -262,7 +281,7 @@ export default function ImportScreen() {
       appData,
       account.id,
       created.map((c) => c.input),
-      { balance: null, fixes: fixOptions },
+      { balance: null, fixes: fixOptions, newAccounts: usedNewCards },
     );
     balanceDiff = csvBalance!.balance - state.expectedBalanceAt(simulated, account.id, csvBalance!.date, null);
   }
@@ -276,10 +295,19 @@ export default function ImportScreen() {
 
   function run() {
     if (!account || !canRun) return;
+    // 新しく作るカードの口座に本当の ID を付け、取り込む行の口座もそれに付け替える
+    const ids = new Map(usedNewCards.map((card) => [card.id, state.newId()]));
+    const realId = (id: string | null) => (id && id.startsWith(NEW_CARD_PREFIX) ? (ids.get(id) ?? null) : id);
+    const sortBase = Math.max(0, ...accounts.map((a) => a.sortOrder)) + 1;
     importTransactions(
       account.id,
-      created.map((c) => c.input),
+      created.map((c) => ({
+        ...c.input,
+        accountId: realId(c.input.accountId),
+        toAccountId: realId(c.input.toAccountId),
+      })),
       {
+        newAccounts: usedNewCards.map((card, i) => ({ ...card, id: ids.get(card.id)!, sortOrder: sortBase + i })),
         balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
         recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
         fixes: fixOptions,
@@ -451,6 +479,15 @@ export default function ImportScreen() {
       {mapping && account && candidates.length > 0 ? (
         <Card>
           <SectionTitle title="アプリの記録との突き合わせ" />
+          {paymentCheck ? (
+            <Text style={paymentCheck.matched || !paymentCheck.payment ? styles.hint : styles.warn}>
+              {paymentCheck.matched
+                ? `${short(paymentCheck.payment!.date)} に${fromName(paymentCheck.payment)}から払ったクレジット支払い ${formatYen(paymentCheck.payment!.amount)} と、この明細の${total !== null ? '請求額' : '合計'}が合っています。`
+                : paymentCheck.payment
+                  ? `${short(paymentCheck.payment.date)} に${fromName(paymentCheck.payment)}から払ったクレジット支払いは ${formatYen(paymentCheck.payment.amount)} で、この明細の${total !== null ? '請求額' : '合計'} ${formatYen(paymentCheck.total)} と ${formatYen(Math.abs(paymentCheck.payment.amount - paymentCheck.total))} 違います。明細の期間が支払いの対象とずれていないか、年会費・分割払い・前の月の分がないか確かめてください。`
+                  : `銀行からのクレジット支払いはまだ記録されていません。銀行の明細を取り込むと、この明細の${total !== null ? '請求額' : '合計'} ${formatYen(paymentCheck.total)} と照らし合わせます。`}
+            </Text>
+          ) : null}
           {total !== null ? (
             <Text style={total === readTotal ? styles.hint : styles.warn}>
               {total === readTotal
@@ -498,6 +535,14 @@ export default function ImportScreen() {
                 </ChipRow>
               ) : null}
             </View>
+          ) : null}
+          {cardPayments.length > 0 ? (
+            <Text style={styles.hint}>
+              {`クレジット支払い ${cardPayments.length} 件（${formatYen(cardPayments.reduce((sum, c) => sum + c.row.amount, 0))}）は、収支には入れず、${account.name}からカードへの支払いとして記録します。使った内容は、カードの明細を取り込むと 1 件ずつ支出になります。`}
+              {usedNewCards.length > 0
+                ? `アプリにまだ無い ${usedNewCards.map((c) => `「${c.name}」`).join('')}の口座を作ります。`
+                : ''}
+            </Text>
           ) : null}
           {selected.some((c) => c.input.reimbursement) ? (
             <Text style={styles.hint}>
@@ -619,6 +664,7 @@ export default function ImportScreen() {
               key={c.row.line}
               candidate={c}
               account={c.own}
+              extraAccounts={newCards}
               expanded={expanded === c.row.line}
               onToggle={() => edit(c.row.line, { include: !c.include })}
               onExpand={() => setExpanded(expanded === c.row.line ? null : c.row.line)}
@@ -718,15 +764,20 @@ function CandidateRow({
   onToggle,
   onExpand,
   onChange,
+  extraAccounts,
 }: {
   candidate: Candidate;
   account: Account;
+  /** 取り込むときに作るカードの口座 */
+  extraAccounts: Account[];
   expanded: boolean;
   onToggle: () => void;
   onExpand: () => void;
   onChange: (input: TransactionInput) => void;
 }) {
-  const { accounts, categories } = useData();
+  const data = useData();
+  const { categories } = data;
+  const accounts = [...data.accounts, ...extraAccounts];
   const { row, input, include, duplicate, skip, link } = candidate;
   const other = input.kind === 'transfer' ? (row.direction === 'out' ? input.toAccountId : input.accountId) : null;
   const otherName = accounts.find((a) => a.id === other)?.name;
@@ -736,11 +787,16 @@ function CandidateRow({
       ? `${linkedAccount}の記録（${link.tx.memo || '支出'}）をこの口座に付け替える`
       : link?.mode === 'recurring'
         ? `定期の記録（${link.tx.memo} ${formatYen(link.tx.amount)}）を ${formatYen(row.amount)} に直す`
-        : input.kind === 'transfer'
-          ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
-          : input.reimbursement
-            ? `立替の回収（${reimbursedAdvanceIds(input).length} 件の立替）`
-            : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}${input.advance ? '・立替' : ''}`;
+        : input.kind === 'transfer' &&
+            row.direction === 'out' &&
+            account.type !== 'credit' &&
+            accounts.find((a) => a.id === other)?.type === 'credit'
+          ? `クレジット支払い → ${otherName}${other?.startsWith(NEW_CARD_PREFIX) ? '（カードの口座を作ります）' : ''}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
+          : input.kind === 'transfer'
+            ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
+            : input.reimbursement
+              ? `立替の回収（${reimbursedAdvanceIds(input).length} 件の立替）`
+              : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}${input.advance ? '・立替' : ''}`;
   const skipLabel =
     skip === 'card'
       ? 'カード払い・'

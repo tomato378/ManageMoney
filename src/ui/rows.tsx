@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
-import type { BudgetStatus, GoalProgress } from '@/lib/calc';
+import { isCardPayment, type BudgetStatus, type GoalProgress } from '@/lib/calc';
 import { formatDate } from '@/lib/date';
 import { peopleLabel } from '@/lib/advance';
 import { recordOnlyAccountIds } from '@/lib/balanceEffect';
@@ -30,9 +30,12 @@ export function TransactionRow({
   // 支払い方法で払った支出は、口座ではなく支払い方法の名前（QUICPay など）を出す
   const methodName = allPaymentMethods.find((m) => m.id === tx.paymentMethodId)?.name;
   const accountName = (id: string | null) => accounts.find((a) => a.id === id)?.name;
+  const typeOf = (id: string | null) => accounts.find((a) => a.id === id)?.type;
   const title =
     tx.kind === 'transfer'
-      ? `資金移動 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
+      ? isCardPayment(tx, typeOf)
+        ? `クレジット支払い ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
+        : `資金移動 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
       : tx.reimbursement
         ? '立替の回収'
         : (category?.name ?? '未分類');

@@ -319,6 +319,8 @@ export interface ImportOptions {
   fixes?: { id: string; patch: Partial<TransactionInput> | null }[];
   /** 定期の支払いの金額を変える（明細で値上げがわかったとき。これから記録する分から） */
   subscriptionUpdates?: { id: string; amount: number }[];
+  /** 先に作る口座（銀行の明細のクレジット支払いで、アプリにまだ無いカードの口座） */
+  newAccounts?: Account[];
 }
 
 /**
@@ -333,6 +335,7 @@ export function importTransactions(
   now = Date.now(),
 ): AppData {
   let next = data;
+  for (const account of options.newAccounts ?? []) next = saveAccount(next, account);
   for (const fix of options.fixes ?? []) {
     const before = next.transactions.find((t) => t.id === fix.id);
     if (!before) continue;
