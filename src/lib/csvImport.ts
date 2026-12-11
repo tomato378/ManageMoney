@@ -656,14 +656,35 @@ function categoryNamed(ctx: SuggestContext, kind: 'expense' | 'income', name: Re
   return ctx.categories.find((c) => c.kind === kind && name.test(c.name))?.id ?? null;
 }
 
-export type SkipReason = 'card' | 'point' | 'charge';
+export type SkipReason = 'card' | 'point' | 'charge' | 'fee';
+
+/**
+ * 手数料と、その返金の行（同じ日・同じ額の手数料の出金と入金。SBI新生銀行の振込手数料など）。
+ * 差し引き 0 円なので、記録しない。返金の無い手数料は記録する。
+ */
+export function feeRefundLines(rows: StatementRow[]): Set<number> {
+  const lines = new Set<number>();
+  const fees = rows.filter((r) => FEE.test(cleanText(r.description)));
+  for (const out of fees) {
+    if (out.direction !== 'out' || lines.has(out.line)) continue;
+    const back = fees.find(
+      (r) => r.direction === 'in' && !lines.has(r.line) && r.amount === out.amount && r.date === out.date,
+    );
+    if (!back) continue;
+    lines.add(out.line);
+    lines.add(back.line);
+  }
+  return lines;
+}
 
 /**
  * 最初は外しておく行。
  * - card・point：取り込む口座の残高が動かない（PayPay の明細の、PayPay カードで払った分やポイントの分）
  * - charge：電子マネーへのチャージ（どこからチャージしたかは、資金移動として自分で入力する）
+ * - fee：手数料と、その返金（feeRefundLines。差し引き 0 円）
  */
-export function skipReason(row: StatementRow, account: Account): SkipReason | null {
+export function skipReason(row: StatementRow, account: Account, feeRefunds?: Set<number>): SkipReason | null {
+  if (feeRefunds?.has(row.line)) return 'fee';
   if (row.direction === 'in' && account.type !== 'bank' && account.type !== 'credit' && CHARGE.test(row.description)) {
     return 'charge';
   }
@@ -884,10 +905,13 @@ export function recordFixes(
   const fixes: RecordFix[] = [];
   const used = new Set<string>();
   const has = (id: string) => ctx.categories.some((c) => c.id === id);
+  const feeRefunds = feeRefundLines(rows);
   for (const row of rows) {
-    const reason = skipReason(row, account);
+    const reason = skipReason(row, account, feeRefunds);
     if (reason) {
-      // 前の取り込みで、この口座の支出・収入として入った記録（メモが明細の内容のまま）
+      // 前の取り込みで、この口座の支出・収入として入った記録（メモが明細の内容のまま。手数料の返金は「（返金）」付き）
+      const memos = [row.description.trim()];
+      if (reason === 'fee') memos.push(rowMemo(row, account.type), `${rowMemo(row, account.type)}（返金）`);
       const tx = transactions.find(
         (t) =>
           !used.has(t.id) &&
@@ -895,7 +919,7 @@ export function recordFixes(
           t.accountId === account.id &&
           t.kind === (row.direction === 'out' ? 'expense' : 'income') &&
           t.amount === row.amount &&
-          (t.memo ?? '').trim() === row.description.trim() &&
+          memos.includes((t.memo ?? '').trim()) &&
           daysBetween(t.date, row.date) <= MATCH_TOLERANCE_DAYS,
       );
       if (!tx) continue;

@@ -20,6 +20,7 @@ import {
   recordFixes,
   rowMemo,
   skipReason,
+  feeRefundLines,
   suggestTransaction,
 } from '../csvImport';
 import { DEFAULT_CATEGORIES } from '../defaults';
@@ -686,6 +687,48 @@ describe('明細CSVの形式メモのとおり', () => {
     ]);
     // 同じ日・同じ金額の振込手数料も、残高で別の行として見分ける
     expect(new Set(r.statement.map((x) => x.key)).size).toBe(r.statement.length);
+    // 手数料とその返金は差し引き 0 円なので、最初から外す
+    const fees = feeRefundLines(r.statement);
+    expect(r.statement.map((x) => skipReason(x, sbi, fees))).toEqual([
+      null,
+      'fee',
+      'fee',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('手数料の返金：返金の無い手数料・別の日・別の額は外さない。前に取り込んだ手数料と返金は消す案', () => {
+    const csv = [
+      '"取引日","摘要","出金金額","入金金額","残高","メモ"',
+      '"2026/12/10","振込手数料","","75","1000",""',
+      '"2026/12/10","振込手数料","75","","925",""',
+      '"2026/12/09","振込手数料","","75","1000",""',
+      '"2026/12/08","振込手数料","75","","925",""',
+      '"2026/12/05","ATM手数料","110","","1000",""',
+      '"2026/12/03","振込手数料","","50","1110",""',
+    ].join('\n');
+    const r = load(csv, sbi);
+    const fees = feeRefundLines(r.statement);
+    expect(r.statement.map((x) => skipReason(x, sbi, fees))).toEqual(['fee', 'fee', null, null, null, null]);
+    // 前に取り込んだ「振込手数料」と「振込手数料（返金）」は消す案になる
+    let data = seedData();
+    data = saveAccount(data, sbi);
+    for (const row of r.statement.slice(0, 2)) data = saveTransaction(data, null, suggestTransaction(row, sbi, c));
+    const matched = matchStatement(r.statement, sbi.id, data.transactions);
+    const fixes = recordFixes(r.statement, sbi, matched, data.transactions, c);
+    expect(
+      fixes
+        .filter((f) => f.action === 'remove')
+        .map((f) => f.tx.memo)
+        .sort(),
+    ).toEqual(['振込手数料', '振込手数料（返金）']);
   });
 
   it('PayPay：PayPayカードの支払い・カードの請求・送金・ポイント', () => {

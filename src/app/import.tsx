@@ -22,6 +22,7 @@ import {
   recordFixes,
   importKeyOf,
   skipReason,
+  feeRefundLines,
   statementTotal,
   suggestTransaction,
   unmatchedRecords,
@@ -131,9 +132,10 @@ export default function ImportScreen() {
   const ctx = { accounts, categories, paymentMethods };
   // 1 つの記録は 1 行にだけ当てる（突き合わせで当たった記録・ほかの行でまとめた記録は使わない）
   const used = new Set<string>([...matched.values()].map((t) => t.id));
+  const feeRefunds = feeRefundLines(statement);
   const candidates: Candidate[] = account
     ? statement.map((row) => {
-        const skip = skipReason(row, account);
+        const skip = skipReason(row, account, feeRefunds);
         const edit = edits[row.line];
         const suggested = suggestTransaction(row, account, ctx);
         const own = skip === 'card' ? (accounts.find((a) => a.id === suggested.accountId) ?? account) : account;
@@ -214,7 +216,8 @@ export default function ImportScreen() {
   ];
   const memoFixes = fixes.filter((f) => f.action === 'memo').length;
   const movedFixes = fixes.filter((f) => f.action === 'move').length;
-  const removedFixes = fixes.filter((f) => f.action === 'remove').length;
+  const feeFixes = fixes.filter((f) => f.action === 'remove' && feeRefunds.has(f.row.line)).length;
+  const removedFixes = fixes.filter((f) => f.action === 'remove').length - feeFixes;
   const markFixes = fixes.filter((f) => f.action === 'mark').length;
   const unfilledCount = created.filter((c) => c.input.kind !== 'transfer' && isUnfilled(c.input.categoryId)).length;
   // まとめる・付け替える・金額を直す記録は、明細の行に当たったものとして数える
@@ -505,8 +508,11 @@ export default function ImportScreen() {
               ]
                 .filter(Boolean)
                 .join('・')}
-              {otherSkipped.some((c) => c.skip !== 'charge')
+              {otherSkipped.some((c) => c.skip === 'card' || c.skip === 'point')
                 ? `は、${account.name}のお金の残高が動かないので最初から外しています。`
+                : ''}
+              {otherSkipped.some((c) => c.skip === 'fee')
+                ? `手数料と、同じ日に同じ額が返ってきた返金の ${otherSkipped.filter((c) => c.skip === 'fee').length} 行は、差し引き 0 円なので最初から外しています。`
                 : ''}
               {otherSkipped.some((c) => c.skip === 'charge')
                 ? `チャージ ${otherSkipped.filter((c) => c.skip === 'charge').length} 件は、どこからチャージしたかを資金移動で入力する前提で外しています（「取り込む」を押すと資金移動として記録します）。`
@@ -535,6 +541,9 @@ export default function ImportScreen() {
                   : null,
                 removedFixes > 0
                   ? `・カード払い・ポイント・チャージの分として入った ${removedFixes} 件を消す（カード払い・ポイントは${account.name}の残高を動かさず、チャージは資金移動で入力するので、消すと残高の計算が正しくなります）`
+                  : null,
+                feeFixes > 0
+                  ? `・手数料とその返金として入った ${feeFixes} 件を消す（差し引き 0 円なので、残高は変わりません）`
                   : null,
               ]
                 .filter(Boolean)
@@ -709,7 +718,15 @@ function CandidateRow({
           ? `資金移動 ${row.direction === 'out' ? '→' : '←'} ${otherName ?? '口座を選んでください'}${link?.mode === 'merge' ? `（${linkedAccount}の記録とまとめる）` : ''}`
           : `${input.kind === 'expense' ? '支出' : '収入'}${skip === 'card' && account.type === 'credit' ? `（${account.name}）` : ''}・${categories.find((c) => c.id === input.categoryId)?.name ?? '未分類'}`;
   const skipLabel =
-    skip === 'card' ? 'カード払い・' : skip === 'point' ? 'ポイント・' : skip === 'charge' ? 'チャージ・' : '';
+    skip === 'card'
+      ? 'カード払い・'
+      : skip === 'point'
+        ? 'ポイント・'
+        : skip === 'charge'
+          ? 'チャージ・'
+          : skip === 'fee'
+            ? '手数料と返金・'
+            : '';
   const kinds: TransactionKind[] = row.direction === 'out' ? ['expense', 'transfer'] : ['income', 'transfer'];
   const others = accounts.filter((a) => a.id !== account.id);
 
