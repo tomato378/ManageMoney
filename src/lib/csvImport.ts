@@ -1063,9 +1063,10 @@ export interface RecordFix {
   row: StatementRow;
   /**
    * memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける、
-   * rule：決まった店（大学朝食など）のメモ・カテゴリ・立替にそろえる
+   * rule：決まった店（大学朝食など）のメモ・カテゴリ・立替にそろえる、
+   * card：支出として入ったカードの請求（銀行の明細の引き落とし）を、クレジット支払い（カードへの資金移動）にする
    */
-  action: 'memo' | 'move' | 'remove' | 'mark' | 'rule';
+  action: 'memo' | 'move' | 'remove' | 'mark' | 'rule' | 'card';
   patch: Partial<TransactionInput>;
 }
 
@@ -1110,6 +1111,29 @@ export function recordFixes(
     if (!tx || tx.auto || used.has(tx.id)) continue;
     const memo = (tx.memo ?? '').trim();
     const fromOldImport = memo === row.description.trim();
+    // カードの請求（三井住友カード＝Olive・セゾンなど）が支出として入っている：クレジット支払いにする（収支に入れない）。
+    // カードの明細の利用と二重に支出にならないように
+    const company =
+      tx.kind === 'expense' && row.direction === 'out' && account.type !== 'credit' && !tx.advance
+        ? cardCompanyOf(row.description)
+        : null;
+    const card = company ? accountNamed(ctx, ['credit'], company.card, account.id) : null;
+    if (card) {
+      const patch: Partial<TransactionInput> = {
+        kind: 'transfer',
+        categoryId: null,
+        paymentMethodId: null,
+        toAccountId: card.id,
+        advance: null,
+        special: undefined,
+      };
+      if (!tx.importKey) patch.importKey = importKeyOf(account.id, row);
+      const cleaned = rowMemo(row, account.type);
+      if (cleaned && cleaned !== memo && (memo === '' || fromOldImport)) patch.memo = cleaned;
+      used.add(tx.id);
+      fixes.push({ tx, row, action: 'card', patch });
+      continue;
+    }
     // 決まった店（大学朝食など）：前に取り込んだ・手で入れた同じ店の記録を、メモ・カテゴリ・立替にそろえる
     const rule = tx.kind === 'expense' ? storeRule(rowText(row, account.type)) : null;
     if (rule && (memo === '' || memo === rule.memo || fromOldImport || storeRule(memo))) {

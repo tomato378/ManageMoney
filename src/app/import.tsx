@@ -244,9 +244,11 @@ export default function ImportScreen() {
   const fromName = (t: Transaction | null) => data.allAccounts.find((a) => a.id === t?.accountId)?.name ?? '銀行';
   // 前の取り込みで足りなかった記録を直す（相手・店名をメモに足す、カード払い・ポイントの記録を移す・消す）
   const fixes = account ? recordFixes(statement, account, matched, transactions, ctx) : [];
-  // 取り込む行で使う、新しく作るカードの口座
-  const usedNewCards = newCards.filter((card) =>
-    created.some((c) => c.input.toAccountId === card.id || c.input.accountId === card.id),
+  // 取り込む行（と、記録を直してクレジット支払いにするもの）で使う、新しく作るカードの口座
+  const usedNewCards = newCards.filter(
+    (card) =>
+      created.some((c) => c.input.toAccountId === card.id || c.input.accountId === card.id) ||
+      (applyFixes && fixes.some((f) => f.patch.toAccountId === card.id)),
   );
   // 特別な支出・収入の候補（大きい額の支出・収入）
   const bigRows = selected.filter(
@@ -274,6 +276,11 @@ export default function ImportScreen() {
   const feeFixes = fixes.filter((f) => f.action === 'remove' && feeRefunds.has(f.row.line)).length;
   const removedFixes = fixes.filter((f) => f.action === 'remove').length - feeFixes;
   const markFixes = fixes.filter((f) => f.action === 'mark').length;
+  // 支出として入ったカードの請求を、クレジット支払いに直す
+  const cardFixes = fixes.filter((f) => f.action === 'card');
+  const cardFixNames = [
+    ...new Set(cardFixes.map((f) => ctx.accounts.find((a) => a.id === f.patch.toAccountId)?.name ?? 'カード')),
+  ];
   const unfilledCount = created.filter((c) => c.input.kind !== 'transfer' && isUnfilled(c.input.categoryId)).length;
   // まとめる・付け替える・金額を直す記録は、明細の行に当たったものとして数える
   const linkedIds = new Set(candidates.flatMap((c) => (c.link ? [c.link.tx.id] : [])));
@@ -332,7 +339,11 @@ export default function ImportScreen() {
         newAccounts: usedNewCards.map((card, i) => ({ ...card, id: ids.get(card.id)!, sortOrder: sortBase + i })),
         balance: willSetBalance ? { amount: csvBalance!.balance, date: csvBalance!.date } : null,
         recordDiff: willSetBalance && recordDiff && balanceDiff !== 0 ? { categoryId: UNKNOWN_CATEGORY_ID } : null,
-        fixes: fixOptions,
+        fixes: fixOptions.map((f) =>
+          f.patch && 'toAccountId' in f.patch && f.patch.toAccountId
+            ? { ...f, patch: { ...f.patch, toAccountId: realId(f.patch.toAccountId) } }
+            : f,
+        ),
         subscriptionUpdates: applyPriceUpdates ? priceUpdates.map((u) => ({ id: u.id, amount: u.amount })) : [],
       },
     );
@@ -653,6 +664,9 @@ export default function ImportScreen() {
                   : null,
                 ruleFixCount > 0
                   ? `・${ruleFixCount} 件を「${ruleFixes.join('」「')}」にそろえる（立替にする店は立替にします）`
+                  : null,
+                cardFixes.length > 0
+                  ? `・カードの請求として支出に入った ${cardFixes.length} 件（${formatYen(cardFixes.reduce((sum, f) => sum + f.tx.amount, 0))}）を、クレジット支払い（${cardFixNames.join('・')}への支払い。収支に入れない）に直す（カードの明細の利用と二重に支出になっていたものです）`
                   : null,
                 movedFixes > 0 ? `・カードで払った ${movedFixes} 件を、そのカードの支出に移す` : null,
                 markFixes > 0

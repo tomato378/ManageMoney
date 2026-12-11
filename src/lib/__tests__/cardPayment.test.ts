@@ -1,4 +1,4 @@
-import { importTransactions, saveAccount, seedData } from '@/data/state';
+import { importTransactions, saveAccount, saveTransaction, seedData } from '@/data/state';
 import { DEFAULT_CATEGORIES } from '@/lib/defaults';
 import type { Account } from '@/types';
 import { cardPaymentTotals, summarizeTransactions } from '../calc';
@@ -6,9 +6,11 @@ import {
   cardCompanyOf,
   checkCardPayment,
   detectColumns,
+  matchStatement,
   missingCardAccounts,
   parseCsv,
   readStatement,
+  recordFixes,
   statementTotal,
   suggestTransaction,
 } from '../csvImport';
@@ -135,5 +137,77 @@ describe('クレジット支払い（銀行の明細のカードの引き落と�
     expect(
       checkCardPayment(statement, total, saison, [{ ...payment, date: '2026-08-04' }], accounts)?.payment,
     ).toBeNull();
+  });
+
+  it('前に支出として入ったカードの請求を、取り込み直すとクレジット支払いに直す', () => {
+    const smbc = acc('smbc', '三井住友銀行', 'bank', 50000);
+    const olive = acc('olive', 'Oliveクレジット', 'credit');
+    const csv = [
+      '"取引日","摘要","出金金額","入金金額","残高","メモ"',
+      '"2026/12/10","ﾐﾂｲｽﾐﾄﾓｶ-ﾄﾞ (ｶ","12000","","50000",""',
+      '"2026/12/05","ｾｿﾞﾝ投信","10000","","62000",""',
+      '"2026/12/01","ｺﾝﾋﾞﾆ","500","","72000",""',
+    ].join('\n');
+    const { statement } = read(csv, smbc);
+    const base = (data: ReturnType<typeof seedData>) =>
+      statement.reduce(
+        (d, r) =>
+          saveTransaction(d, null, {
+            kind: 'expense',
+            amount: r.amount,
+            categoryId: 'food',
+            accountId: 'smbc',
+            toAccountId: null,
+            date: r.date,
+            memo: r.description,
+          }),
+        data,
+      );
+    // Olive の口座があるとき：その口座へのクレジット支払いにする（投信・ふつうの支出は直さない）
+    let data = base(saveAccount(saveAccount(seedData(), smbc), olive));
+    const ctx = { accounts: [smbc, olive], categories: DEFAULT_CATEGORIES };
+    const matched = matchStatement(statement, 'smbc', data.transactions);
+    const fixes = recordFixes(statement, smbc, matched, data.transactions, ctx);
+    expect(fixes.map((f) => [f.action, f.tx.memo, f.patch.kind, f.patch.toAccountId])).toEqual([
+      ['card', 'ﾐﾂｲｽﾐﾄﾓｶ-ﾄﾞ (ｶ', 'transfer', 'olive'],
+      ['memo', 'ｾｿﾞﾝ投信', undefined, undefined],
+      ['memo', 'ｺﾝﾋﾞﾆ', undefined, undefined],
+    ]);
+    const smbcBefore = data.accounts.find((a) => a.id === 'smbc')!.balance;
+    const expenseBefore = summarizeTransactions(data.transactions).expense;
+    data = importTransactions(data, 'smbc', [], {
+      balance: null,
+      fixes: fixes.map((f) => ({ id: f.tx.id, patch: f.patch })),
+    });
+    const fixed = data.transactions.find((t) => t.id === fixes[0].tx.id)!;
+    expect([fixed.kind, fixed.toAccountId, fixed.categoryId, fixed.memo]).toEqual([
+      'transfer',
+      'olive',
+      null,
+      fixes[0].patch.memo,
+    ]);
+    expect(fixes[0].patch.memo).not.toBe('ﾐﾂｲｽﾐﾄﾓｶ-ﾄﾞ (ｶ');
+    expect(summarizeTransactions(data.transactions).expense).toBe(expenseBefore - 12000);
+    expect(cardPaymentTotals(data.transactions, data.accounts)).toEqual([
+      { cardAccountId: 'olive', amount: 12000, count: 1 },
+    ]);
+    // 銀行の残高は変わらず、カードの未払いが減る
+    expect(data.accounts.find((a) => a.id === 'smbc')!.balance).toBe(smbcBefore);
+    expect(data.accounts.find((a) => a.id === 'olive')!.balance).toBe(12000);
+    // Olive の口座が無いとき：取り込み画面で作るカードの口座を指す
+    const noCard = base(saveAccount(seedData(), smbc));
+    const missing = missingCardAccounts(statement, smbc, [smbc]);
+    const fixes2 = recordFixes(
+      statement,
+      smbc,
+      matchStatement(statement, 'smbc', noCard.transactions),
+      noCard.transactions,
+      { accounts: [smbc, ...missing], categories: DEFAULT_CATEGORIES },
+    );
+    expect(fixes2.map((f) => [f.action, f.patch.toAccountId])).toEqual([
+      ['card', 'new-card:三井住友カード'],
+      ['memo', undefined],
+      ['memo', undefined],
+    ]);
   });
 });
