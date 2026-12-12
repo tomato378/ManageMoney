@@ -679,11 +679,19 @@ export function missingCardAccounts(rows: StatementRow[], account: Account, acco
  * 決まった店の明細の書き方（明細ごとに書き方が違っても、店の名前で当てる）。
  * memo：メモ、categoryId：カテゴリ、advance：立替にする（あとでまとめて返してもらう）
  */
-export const STORE_RULES: { test: RegExp; memo: string; categoryId: string; advance: boolean }[] = [
+export const STORE_RULES: { test: RegExp; memo: string; categoryId: string; advance: boolean; keepMemo?: boolean }[] = [
   // 銀座スエヒロ TCU横浜キャンパス（大学の食堂の朝食。1 週間分を PayPay でまとめて返してもらう）
   { test: /スエヒロ|suehiro/i, memo: '大学朝食', categoryId: 'food', advance: true },
   // 東京都市大学 横浜キャンパスの食堂（セゾンカードの明細の「トウキヨウトシダイガク ヨコハ」。自分の昼ごはん）
   { test: /トウキ[ヨョ]ウトシダイガク/, memo: '大学ランチ', categoryId: 'food', advance: false },
+  // ファミリーマート（セゾンカードの明細は半角カナの「ﾌｱﾐﾘｰﾏｰﾄ」＋店舗名で、「ファ」を「フア」と書く）。手で書いたメモは直さない
+  {
+    test: /フ[アァ]ミリーマート|ファミマ|familymart/,
+    memo: 'ファミリーマート',
+    categoryId: 'food',
+    advance: false,
+    keepMemo: true,
+  },
 ];
 
 /** 明細の内容に当てはまる、決まった店の書き方 */
@@ -1205,10 +1213,21 @@ export function recordFixes(
     }
     // 決まった店（大学朝食など）：前に取り込んだ・手で入れた同じ店の記録を、メモ・カテゴリ・立替にそろえる
     const rule = tx.kind === 'expense' ? storeRule(rowText(row, account.type)) : null;
-    if (rule && (memo === '' || memo === rule.memo || fromOldImport || storeRule(memo))) {
+    // 手で書いたメモを守る店（keepMemo）：メモは、空か明細の文字そのまま（そろえたものも）のときだけ直す。
+    // カテゴリは「あとで記入」「不明」のときだけ直す（選んだカテゴリは変えない）
+    const asStatement = fromOldImport || memo === cleanText(row.description, account.type === 'credit');
+    const open = !tx.categoryId || tx.categoryId === UNKNOWN_CATEGORY_ID || tx.categoryId === UNFILLED_CATEGORY_ID;
+    if (
+      rule &&
+      (rule.keepMemo
+        ? memo === '' || memo === rule.memo || asStatement || open
+        : memo === '' || memo === rule.memo || fromOldImport || storeRule(memo))
+    ) {
       const patch: Partial<TransactionInput> = {};
-      if (memo !== rule.memo) patch.memo = rule.memo;
-      if (tx.categoryId !== rule.categoryId && has(rule.categoryId)) patch.categoryId = rule.categoryId;
+      const rewriteMemo = !rule.keepMemo || memo === '' || asStatement;
+      if (rewriteMemo && memo !== rule.memo) patch.memo = rule.memo;
+      if (tx.categoryId !== rule.categoryId && has(rule.categoryId) && (!rule.keepMemo || open || asStatement))
+        patch.categoryId = rule.categoryId;
       if (rule.advance && !tx.advance) patch.advance = { people: [], settled: false, ownAmount: null };
       if (Object.keys(patch).length > 0) {
         used.add(tx.id);

@@ -230,3 +230,55 @@ describe('大学ランチ（セゾンカードの「トウキヨウトシダイ�
     ]);
   });
 });
+
+describe('ファミリーマート（セゾンカードの「ﾌｱﾐﾘｰﾏｰﾄ」）', () => {
+  const saison = acc('saison', 'セゾンカード', 'credit');
+  const sctx = { accounts: [sbi, saison], categories: DEFAULT_CATEGORIES };
+  const csv = [
+    'カード名称,セゾンパール・アメリカン・エキスプレス・カード　デジタル',
+    'お支払日,2026/12/04',
+    '今回ご請求額,0000000853',
+    '',
+    '利用日,ご利用店名及び商品名,本人・家族区分,支払区分名称,締前入金区分,利用金額,備考',
+    '2026/10/13,ﾌｱﾐﾘｰﾏｰﾄ,,1回,,150,',
+    '2026/10/20,ﾌｱﾐﾘｰﾏｰﾄ,,1回,,532,',
+    '2026/11/05,ﾌｱﾐﾘｰﾏｰﾄﾂﾂﾞｷﾅｶｶﾞﾜ,,1回,,171,',
+  ].join('\n');
+
+  it('半角カナ・店舗名つき・英字でも当て、メモ「ファミリーマート」・食費にする', () => {
+    for (const text of ['ﾌｱﾐﾘｰﾏｰﾄ', 'ﾌｱﾐﾘｰﾏｰﾄﾂﾂﾞｷﾅｶｶﾞﾜ', 'ファミリーマート', 'FamilyMart', 'ファミマ']) {
+      expect(storeRule(text)).toMatchObject({ memo: 'ファミリーマート', categoryId: 'food', advance: false });
+    }
+    expect(storeRule('ファミリー食堂')).toBeNull();
+    const rows = read(csv, saison);
+    expect(rows).toHaveLength(3);
+    const t = suggestTransaction(rows[2], saison, sctx);
+    expect([t.kind, t.categoryId, t.memo]).toEqual(['expense', 'food', 'ファミリーマート']);
+    expect(rowMemo(rows[2], 'credit')).toBe('ファミリーマート');
+  });
+
+  it('前に「あとで記入」で入った記録は食費にそろえる。手で書いたメモは変えない', () => {
+    let data = saveAccount(saveAccount(seedData(), sbi), saison);
+    const memos = ['フアミリーマート', 'ファミリーマート：アイスと飲み物とメロンパン', ''];
+    ['2026-10-13', '2026-10-20', '2026-11-05'].forEach((date, i) => {
+      data = saveTransaction(data, null, {
+        kind: 'expense',
+        amount: [150, 532, 171][i],
+        categoryId: 'unfilled',
+        accountId: 'saison',
+        toAccountId: null,
+        date,
+        memo: memos[i],
+      });
+    });
+    const rows = read(csv, saison);
+    const fixes = recordFixes(rows, saison, matchStatement(rows, 'saison', data.transactions), data.transactions, sctx);
+    const byAmount = (n: number) => fixes.find((f) => f.tx.amount === n)!;
+    expect(fixes.every((f) => f.patch.categoryId === 'food')).toBe(true);
+    // 明細の文字そのままのメモ・空のメモは「ファミリーマート」にそろう
+    expect(byAmount(150).patch.memo).toBe('ファミリーマート');
+    expect(byAmount(171).patch.memo).toBe('ファミリーマート');
+    // 手で書いたメモは残す
+    expect(byAmount(532).patch.memo).toBeUndefined();
+  });
+});
