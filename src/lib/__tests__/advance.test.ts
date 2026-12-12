@@ -239,7 +239,14 @@ describe('回収をつなげる支出・メモの相手', () => {
 describe('いくつかの立替をまとめて回収（選んで）', () => {
   // 大学朝食 ¥100 を 5 日分、立替で（相手なし）
   function breakfasts(): AppData {
-    let data = saveAccount(seedData(), { id: 'bank', name: '銀行', type: 'bank', balance: 100000, sortOrder: 1 });
+    let data = saveAccount(seedData(), {
+      id: 'bank',
+      name: '銀行',
+      type: 'bank',
+      balance: 100000,
+      sortOrder: 1,
+      archived: false,
+    });
     ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'].forEach((date, i) => {
       data = saveTransaction(
         data,
