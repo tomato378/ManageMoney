@@ -682,6 +682,8 @@ export function missingCardAccounts(rows: StatementRow[], account: Account, acco
 export const STORE_RULES: { test: RegExp; memo: string; categoryId: string; advance: boolean }[] = [
   // 銀座スエヒロ TCU横浜キャンパス（大学の食堂の朝食。1 週間分を PayPay でまとめて返してもらう）
   { test: /スエヒロ|suehiro/i, memo: '大学朝食', categoryId: 'food', advance: true },
+  // 東京都市大学 横浜キャンパスの食堂（セゾンカードの明細の「トウキヨウトシダイガク ヨコハ」。自分の昼ごはん）
+  { test: /トウキ[ヨョ]ウトシダイガク/, memo: '大学ランチ', categoryId: 'food', advance: false },
 ];
 
 /** 明細の内容に当てはまる、決まった店の書き方 */

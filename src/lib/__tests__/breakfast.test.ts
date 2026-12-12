@@ -179,3 +179,54 @@ describe('大学朝食（銀座スエヒロ TCU横浜キャンパス）', () => 
     ]);
   });
 });
+
+describe('大学ランチ（セゾンカードの「トウキヨウトシダイガク ヨコハ」）', () => {
+  const saison = acc('saison', 'セゾンカード', 'credit');
+  const sctx = { accounts: [sbi, saison], categories: DEFAULT_CATEGORIES };
+  const csv = [
+    'カード名称,セゾンパール・アメリカン・エキスプレス・カード　デジタル',
+    'お支払日,2026/12/04',
+    '今回ご請求額,0000000940',
+    '',
+    '利用日,ご利用店名及び商品名,本人・家族区分,支払区分名称,締前入金区分,利用金額,備考',
+    '2026/10/08,ﾄｳｷﾖｳﾄｼﾀﾞｲｶﾞｸ ﾖｺﾊ,,1回,,340,',
+    '2026/10/13,ﾄｳｷﾖｳﾄｼﾀﾞｲｶﾞｸ ﾖｺﾊ,,1回,,340,',
+    '2026/10/15,ﾄｳｷﾖｳﾄｼﾀﾞｲｶﾞｸ ﾖｺﾊ,,1回,,260,',
+  ].join('\n');
+
+  it('店の名前で当て、メモ「大学ランチ」・食費にする（立替にはしない）', () => {
+    for (const text of ['トウキヨウトシダイガク ヨコハ', 'ﾄｳｷﾖｳﾄｼﾀﾞｲｶﾞｸ ﾖｺﾊ', 'トウキョウトシダイガク']) {
+      expect(storeRule(text)).toMatchObject({ memo: '大学ランチ', categoryId: 'food', advance: false });
+    }
+    expect(storeRule('東京都市大学 横浜キャンパス カフ')).toBeNull();
+    const rows = read(csv, saison);
+    expect(rows).toHaveLength(3);
+    const t = suggestTransaction(rows[0], saison, sctx);
+    expect([t.kind, t.categoryId, t.memo, t.advance ?? null]).toEqual(['expense', 'food', '大学ランチ', null]);
+    expect(rowMemo(rows[0], 'credit')).toBe('大学ランチ');
+  });
+
+  it('前に「あとで記入」で入った記録を、取り込み直すと「大学ランチ」・食費にそろえる', () => {
+    let data = saveAccount(saveAccount(seedData(), sbi), saison);
+    for (const [date, amount] of [
+      ['2026-10-08', 340],
+      ['2026-10-13', 340],
+    ] as const) {
+      data = saveTransaction(data, null, {
+        kind: 'expense',
+        amount,
+        categoryId: 'unfilled',
+        accountId: 'saison',
+        toAccountId: null,
+        date,
+        memo: 'トウキヨウトシダイガク ヨコハ',
+      });
+    }
+    const rows = read(csv, saison);
+    const fixes = recordFixes(rows, saison, matchStatement(rows, 'saison', data.transactions), data.transactions, sctx);
+    expect(fixes.map((f) => [f.action, f.patch.memo, f.patch.categoryId, f.patch.advance ?? null])).toEqual([
+      ['rule', '大学ランチ', 'food', null],
+      ['rule', '大学ランチ', 'food', null],
+    ]);
+  });
+});
