@@ -773,6 +773,33 @@ interface SuggestContext {
   accounts: Account[];
   categories: Category[];
   paymentMethods?: PaymentMethod[];
+  /** 登録済みの取引（ことらの相手の口座を、前の資金移動から選ぶ） */
+  transactions?: Transaction[];
+}
+
+/** ことら送金（自分の口座どうしのお金の移動。受け取った側の明細では「CT 名前」） */
+const KOTORA = /^ことら|^CT /i;
+
+/**
+ * ことらの相手の口座：前にことらで動いた資金移動の相手（新しいものから）。
+ * 無ければ、ほかの銀行口座が 1 つだけならそれ。わからなければ null（取り込む画面で選ぶ）
+ */
+export function kotoraPartner(account: Account, ctx: SuggestContext): Account | null {
+  const live = ctx.accounts.filter((a) => !a.archived && a.id !== account.id && a.type !== 'credit');
+  const past = (ctx.transactions ?? [])
+    .filter(
+      (t) =>
+        t.kind === 'transfer' &&
+        (t.accountId === account.id || t.toAccountId === account.id) &&
+        KOTORA.test(cleanText(t.memo ?? '')),
+    )
+    .sort((a, b) => b.date.localeCompare(a.date));
+  for (const t of past) {
+    const partner = live.find((a) => a.id === (t.accountId === account.id ? t.toAccountId : t.accountId));
+    if (partner) return partner;
+  }
+  const banks = live.filter((a) => a.type === 'bank');
+  return banks.length === 1 ? banks[0] : null;
 }
 
 /** 取引方法・相手の文字から、使ったクレジットカードの口座を探す（下4桁 → 口座の名前 → カードが 1 枚だけならそれ） */
@@ -886,6 +913,11 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
       const card = findCardAccount(row.method ?? '', ctx);
       if (card) return { ...suggestTransaction(row, card, ctx), importKey: importKeyOf(account.id, row) };
     }
+    if (account.type !== 'credit' && KOTORA.test(clean)) {
+      // ことら送金は、自分のほかの口座への資金移動（相手がわからなければ、取り込む画面で選ぶ）
+      const partner = kotoraPartner(account, ctx);
+      return partner ? transferTo(partner) : { ...base, kind: 'transfer', categoryId: null };
+    }
     if (account.type !== 'credit') {
       // ATM での引き出しは、財布への資金移動（ATM の手数料は除く）
       if (cash && !FEE.test(clean) && (ATM.test(clean) || ATM.test(row.description))) return transferTo(cash);
@@ -942,6 +974,13 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
     // 電子マネー（PayPay など）へのチャージは、銀行からの資金移動
     const source = findChargeSource(`${row.method ?? ''} ${row.counterparty ?? ''}`, account, ctx);
     if (source) return transferFrom(source);
+  }
+  if (account.type !== 'credit' && KOTORA.test(clean)) {
+    // ことら送金で受け取った（明細では「CT 名前」）：自分のほかの口座からの資金移動
+    const partner = kotoraPartner(account, ctx);
+    return partner
+      ? transferFrom(partner)
+      : { ...base, kind: 'transfer', categoryId: null, accountId: null, toAccountId: account.id };
   }
   if (account.type !== 'credit') {
     // ATM での入金は、財布からの資金移動
@@ -1066,9 +1105,10 @@ export interface RecordFix {
   /**
    * memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける、
    * rule：決まった店（大学朝食など）のメモ・カテゴリ・立替にそろえる、
-   * card：支出として入ったカードの請求（銀行の明細の引き落とし）を、クレジット支払い（カードへの資金移動）にする
+   * card：支出として入ったカードの請求（銀行の明細の引き落とし）を、クレジット支払い（カードへの資金移動）にする、
+   * transfer：支出・収入として入ったことら送金を、自分のほかの口座との資金移動にする
    */
-  action: 'memo' | 'move' | 'remove' | 'mark' | 'rule' | 'card';
+  action: 'memo' | 'move' | 'remove' | 'mark' | 'rule' | 'card' | 'transfer';
   patch: Partial<TransactionInput>;
 }
 
@@ -1135,6 +1175,33 @@ export function recordFixes(
       used.add(tx.id);
       fixes.push({ tx, row, action: 'card', patch });
       continue;
+    }
+    // ことら送金が支出・収入として入っている：自分のほかの口座との資金移動にする（収支に入れない）
+    const out = row.direction === 'out';
+    if (
+      account.type !== 'credit' &&
+      tx.kind === (out ? 'expense' : 'income') &&
+      !tx.advance &&
+      !tx.reimbursement &&
+      KOTORA.test(cleanText(row.description))
+    ) {
+      const partner = kotoraPartner(account, { ...ctx, transactions });
+      if (partner) {
+        const patch: Partial<TransactionInput> = {
+          kind: 'transfer',
+          categoryId: null,
+          paymentMethodId: null,
+          accountId: out ? account.id : partner.id,
+          toAccountId: out ? partner.id : account.id,
+          special: undefined,
+        };
+        if (!tx.importKey) patch.importKey = importKeyOf(account.id, row);
+        const cleaned = rowMemo(row, account.type);
+        if (cleaned && cleaned !== memo && (memo === '' || fromOldImport)) patch.memo = cleaned;
+        used.add(tx.id);
+        fixes.push({ tx, row, action: 'transfer', patch });
+        continue;
+      }
     }
     // 決まった店（大学朝食など）：前に取り込んだ・手で入れた同じ店の記録を、メモ・カテゴリ・立替にそろえる
     const rule = tx.kind === 'expense' ? storeRule(rowText(row, account.type)) : null;

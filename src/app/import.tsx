@@ -156,7 +156,7 @@ export default function ImportScreen() {
   const specialThreshold = data.settings.specialThreshold ?? DEFAULT_SPECIAL_THRESHOLD;
   // 銀行の明細のクレジット支払いで、アプリにまだ無いカードの口座（取り込むときに作る）
   const newCards = account ? missingCardAccounts(statement, account, accounts) : [];
-  const ctx = { accounts: [...accounts, ...newCards], categories, paymentMethods };
+  const ctx = { accounts: [...accounts, ...newCards], categories, paymentMethods, transactions };
   // 1 つの記録は 1 行にだけ当てる（突き合わせで当たった記録・ほかの行でまとめた記録は使わない）
   const used = new Set<string>([...matched.values()].map((t) => t.id));
   const feeRefunds = feeRefundLines(statement);
@@ -282,6 +282,16 @@ export default function ImportScreen() {
   const feeFixes = fixes.filter((f) => f.action === 'remove' && feeRefunds.has(f.row.line)).length;
   const removedFixes = fixes.filter((f) => f.action === 'remove').length - feeFixes;
   const markFixes = fixes.filter((f) => f.action === 'mark').length;
+  // 支出・収入として入ったことら送金を、資金移動に直す
+  const transferFixes = fixes.filter((f) => f.action === 'transfer');
+  const transferFixNames = [
+    ...new Set(
+      transferFixes.map((f) => {
+        const other = f.patch.accountId === account?.id ? f.patch.toAccountId : f.patch.accountId;
+        return ctx.accounts.find((a) => a.id === other)?.name ?? '?';
+      }),
+    ),
+  ];
   // 支出として入ったカードの請求を、クレジット支払いに直す
   const cardFixes = fixes.filter((f) => f.action === 'card');
   const cardFixNames = [
@@ -338,7 +348,11 @@ export default function ImportScreen() {
     setEdits((prev) => ({ ...prev, [line]: { ...prev[line], ...patch } }));
   }
 
-  const canRun = created.length > 0 || willSetBalance || fixOptions.length > 0;
+  // 資金移動の相手の口座が決まっていない行（ことらの相手がわからないときなど）。選ぶまで取り込めない
+  const missingPartner = created.filter(
+    (c) => c.input.kind === 'transfer' && (!c.input.accountId || !c.input.toAccountId),
+  ).length;
+  const canRun = missingPartner === 0 && (created.length > 0 || willSetBalance || fixOptions.length > 0);
 
   function run() {
     if (!account || !canRun) return;
@@ -684,6 +698,9 @@ export default function ImportScreen() {
                 ruleFixCount > 0
                   ? `・${ruleFixCount} 件を「${ruleFixes.join('」「')}」にそろえる（立替にする店は立替にします）`
                   : null,
+                transferFixes.length > 0
+                  ? `・支出・収入として入ったことら送金 ${transferFixes.length} 件を、資金移動（${transferFixNames.join('・')}との移動。収支に入れない）に直す`
+                  : null,
                 cardFixes.length > 0
                   ? `・カードの請求として支出に入った ${cardFixes.length} 件（${formatYen(cardFixes.reduce((sum, f) => sum + f.tx.amount, 0))}）を、クレジット支払い（${cardFixNames.join('・')}への支払い。収支に入れない）に直す（カードの明細の利用と二重に支出になっていたものです）`
                   : null,
@@ -820,6 +837,12 @@ export default function ImportScreen() {
               取り込んだあと、{account.name}の残高が実際と合っているか確認してください（ホームの「やること」に出ます）。
             </Text>
           )}
+          {missingPartner > 0 ? (
+            <Text style={styles.warning}>
+              資金移動の相手の口座が決まっていない行が {missingPartner} 件あります（「資金移動 →
+              口座を選んでください」の行）。「変更」で口座を選ぶか、外してください。
+            </Text>
+          ) : null}
           <Button
             title={
               created.length > 0
@@ -1018,6 +1041,7 @@ function CandidateRow({
 }
 
 const styles = StyleSheet.create({
+  warning: { fontSize: 13, color: colors.danger, lineHeight: 19, fontWeight: '600' },
   hint: { fontSize: 12, color: colors.subText, lineHeight: 18 },
   warn: { fontSize: 13, color: colors.expense, lineHeight: 19 },
   summary: { fontSize: 14, fontWeight: '600', color: colors.text },

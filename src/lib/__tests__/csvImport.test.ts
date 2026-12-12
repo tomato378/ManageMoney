@@ -645,7 +645,7 @@ describe('明細CSVの形式メモのとおり', () => {
     expect(latestBalance(r.statement)).toEqual({ date: '2026-11-09', balance: 50000 });
     expect(r.plans).toEqual([
       ['デビット払い', 'expense', 'unfilled'],
-      ['CT ヤマダ タロウ', 'income', 'unfilled-income'],
+      ['CT ヤマダ タロウ', 'transfer', 'null->smbc'],
       ['さくら大学 食堂', 'expense', 'food'],
       ['ミツイスミトモカ-ド (カ', 'transfer', 'smbc->olive'],
       ['カード手数料', 'expense', 'fee'],
@@ -673,7 +673,7 @@ describe('明細CSVの形式メモのとおり', () => {
     expect(guessAccount(r.format!, accounts)?.id).toBe('sbi');
     expect(latestBalance(r.statement)).toEqual({ date: '2026-11-20', balance: 500000 });
     expect(r.plans).toEqual([
-      ['ことら ヤマダ タロウ', 'expense', 'unfilled'],
+      ['ことら ヤマダ タロウ', 'transfer', 'sbi->null'],
       ['振込手数料', 'income', 'other-income'],
       ['振込手数料', 'expense', 'fee'],
       ['振込 カ)サンプル', 'income', 'unfilled-income'],
