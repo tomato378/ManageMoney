@@ -6,12 +6,15 @@ import { useData, type EntryDefaults } from '@/data/DataProvider';
 import { deleteTransaction, saveTransaction } from '@/data/repo';
 import {
   advanceTitle,
-  allocateReimbursement,
   openAdvances,
   peopleLabel,
   personFromMemo,
   reimbursableExpenses,
+  reimbursedAdvanceIds,
+  reimbursementLink,
+  reimbursementMemo,
   reimbursementsOf,
+  remainingOf,
   splitEvenly,
 } from '@/lib/advance';
 import { addDays, formatDate, today } from '@/lib/date';
@@ -89,8 +92,9 @@ export function TransactionForm({
     (initial.advance?.people ?? []).map((p) => ({ name: p.name, expectedText: p.expected ? String(p.expected) : '' })),
   );
   const [personName, setPersonName] = useState('');
-  // 立替の回収（収入）：どの立替の、誰からの回収か
-  const [advanceId, setAdvanceId] = useState(initial.reimbursement?.advanceId ?? null);
+  // 立替の回収（収入）：どの立替（いくつでも。1 週間分の大学朝食をまとめて返してもらったときなど）の、誰からの回収か
+  const initialAdvanceIds = reimbursedAdvanceIds(initial);
+  const [advanceIds, setAdvanceIds] = useState<string[]>(initialAdvanceIds);
   const [reimbursePerson, setReimbursePerson] = useState(initial.reimbursement?.person ?? null);
   // 回収先に、立替にしていないふつうの支出も出すか
   const [showExpenses, setShowExpenses] = useState(false);
@@ -106,19 +110,42 @@ export function TransactionForm({
   // 回収先に選べる立替：精算していないものと、今つながっているもの
   const advanceChoices = [
     ...openAdvances(transactions),
-    ...transactions.filter((t) => t.id === initial.reimbursement?.advanceId && t.advance?.settled),
+    ...transactions.filter((t) => initialAdvanceIds.includes(t.id) && t.advance?.settled),
   ].filter((t) => t.id !== before?.id);
   // 立替として記録し忘れた支出（つなぐと立替になる）
   const expenseChoices = kind === 'income' ? reimbursableExpenses(transactions, date) : [];
-  const linkedAdvance =
-    [...advanceChoices, ...expenseChoices].find((t) => t.id === advanceId) ??
-    transactions.find((t) => t.id === advanceId && t.kind === 'expense' && t.id === initial.reimbursement?.advanceId) ??
-    null;
-  const isReimbursement = kind === 'income' && !!linkedAdvance;
-  // まとめて回収した記録（大学朝食 1 週間分など）：最初の立替のままなら、立替ごとの額を残す
+  // 選んだ立替（日付の古い順）
+  const linkedAdvances = advanceIds
+    .map(
+      (id) =>
+        [...advanceChoices, ...expenseChoices].find((t) => t.id === id) ??
+        transactions.find((t) => t.id === id && t.kind === 'expense' && initialAdvanceIds.includes(id)),
+    )
+    .filter((t): t is Transaction => !!t)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+  const isReimbursement = kind === 'income' && linkedAdvances.length > 0;
+  // この記録のほかの回収（今の記録を直すときは、自分の分を数えない）
+  const otherRecords = transactions.filter((t) => t.id !== before?.id);
+  // 選んだ立替の残り（まだ回収していない額）の合計
+  const remainingTotal = linkedAdvances.reduce((sum, t) => sum + remainingOf(t, otherRecords), 0);
+  // まとめて回収した記録（大学朝食 1 週間分など）：同じ立替・同じ額のままなら、立替ごとの額を残す
   const initialSplit = initial.reimbursement?.split?.length ? initial.reimbursement.split : null;
-  const keepSplit = isReimbursement && !!initialSplit && linkedAdvance.id === initial.reimbursement?.advanceId;
-  const splitAdvances = keepSplit ? transactions.filter((t) => initialSplit!.some((x) => x.advanceId === t.id)) : [];
+  const keepSplit =
+    !!initialSplit &&
+    amount === before?.amount &&
+    linkedAdvances.length === initialAdvanceIds.length &&
+    linkedAdvances.every((t) => initialAdvanceIds.includes(t.id));
+  const reimbursement = !isReimbursement
+    ? null
+    : keepSplit
+      ? { advanceId: initialSplit[0].advanceId, person: reimbursePerson?.trim() || null, split: initialSplit }
+      : reimbursementLink(linkedAdvances, amount, reimbursePerson?.trim() || null, otherRecords);
+  // 割り当てた立替（受け取った額が足りないと、古い順に足りるところまで）
+  const coveredAdvances = reimbursement?.split
+    ? linkedAdvances.filter((t) => reimbursement.split!.some((x) => x.advanceId === t.id))
+    : linkedAdvances;
+  // 相手の候補：選んだ立替の相手
+  const advancePeopleNames = [...new Set(linkedAdvances.flatMap((t) => (t.advance?.people ?? []).map((p) => p.name)))];
 
   function addPerson() {
     const name = personName.trim();
@@ -137,13 +164,20 @@ export function TransactionForm({
     setPeople(people.map((p) => ({ ...p, expectedText: each })));
   }
 
-  function chooseAdvance(id: string | null) {
-    setAdvanceId(id);
+  /** 立替を選ぶ・外す（いくつでも選べる）。null は「回収ではない」 */
+  function toggleAdvance(id: string | null) {
+    const next = id === null ? [] : advanceIds.includes(id) ? advanceIds.filter((x) => x !== id) : [...advanceIds, id];
+    setAdvanceIds(next);
+    if (next.length === 0) {
+      setReimbursePerson(null);
+      return;
+    }
+    if (reimbursePerson?.trim()) return;
     // 「受け取った：たろう」のようなメモなら、その人からの回収にする
     const fromMemo = personFromMemo(memo);
-    const target = [...advanceChoices, ...expenseChoices].find((t) => t.id === id);
-    const known = target?.advance?.people.find((p) => p.name === fromMemo)?.name;
-    setReimbursePerson(known ?? (target && !target.advance?.people.length ? fromMemo : null));
+    const targets = [...advanceChoices, ...expenseChoices].filter((t) => next.includes(t.id));
+    const known = targets.flatMap((t) => t.advance?.people ?? []).find((p) => p.name === fromMemo)?.name;
+    setReimbursePerson(known ?? (targets.every((t) => !t.advance?.people.length) ? fromMemo : null));
   }
 
   /** 支払い方法を選ぶと、残高はその引き落とし先の口座で動く */
@@ -194,6 +228,10 @@ export function TransactionForm({
       name: p.name,
       expected: parseAmount(p.expectedText),
     }));
+    if (isReimbursement && !reimbursement) {
+      notify('選んだ立替は、もう全額を回収しています', '回収待ちの立替を選ぶか、「回収ではない」を選んでください。');
+      return;
+    }
     if (kind === 'transfer' && (!accountId || !toAccountId || accountId === toAccountId)) {
       notify('移動元と移動先に別々の口座を選んでください');
       return;
@@ -208,11 +246,7 @@ export function TransactionForm({
       date,
       afterBalanceCheck: afterCheck,
       // 回収のメモが空なら、立替の画面で記録したときと同じ「立替の回収：飲み会（佐藤）」にする
-      memo:
-        memo.trim() ||
-        (isReimbursement
-          ? `立替の回収：${linkedAdvance.memo || '立替'}${reimbursePerson ? `（${reimbursePerson}）` : ''}`
-          : ''),
+      memo: memo.trim() || (isReimbursement ? reimbursementMemo(coveredAdvances, reimbursePerson?.trim() || null) : ''),
       // 自動で作った振替（カードの引き落とし）は、直しても印を残す（同じ月の分を二重に作らないため）
       ...(before?.auto ? { auto: before.auto } : {}),
       // 明細から取り込んだ記録は、直しても目印を残す（もう一度取り込んだときに二重にしないため）
@@ -227,24 +261,7 @@ export function TransactionForm({
             ownAmount: before?.advance?.ownAmount ?? null,
           }
         : null,
-      reimbursement: isReimbursement
-        ? {
-            advanceId: linkedAdvance.id,
-            person: reimbursePerson?.trim() || null,
-            ...(keepSplit
-              ? {
-                  split:
-                    amount === before?.amount
-                      ? initialSplit
-                      : allocateReimbursement(
-                          splitAdvances,
-                          amount,
-                          transactions.filter((t) => t.id !== before?.id),
-                        ),
-                }
-              : {}),
-          }
-        : null,
+      reimbursement,
     };
     saveTransaction(before, input);
     onDone();
@@ -288,26 +305,34 @@ export function TransactionForm({
 
       {kind === 'income' ? (
         <Field label="立替の回収（立て替えた分を返してもらった）">
+          <Text style={styles.methodAccount}>
+            まとめて返してもらったとき（1 週間分の朝食など）は、いくつでも選べます。
+          </Text>
           <ChipRow>
-            <Chip label="回収ではない" selected={!linkedAdvance} onPress={() => chooseAdvance(null)} />
+            <Chip label="回収ではない" selected={!isReimbursement} onPress={() => toggleAdvance(null)} />
             {advanceChoices.map((t) => {
               const people = peopleLabel(t);
               return (
                 <Chip
                   key={t.id}
                   label={`${advanceTitle(t, categories.find((c) => c.id === t.categoryId)?.name)} ${formatYen(t.amount)}${people ? `（${people}）` : ''}`}
-                  selected={t.id === linkedAdvance?.id}
-                  onPress={() => chooseAdvance(t.id)}
+                  selected={advanceIds.includes(t.id)}
+                  onPress={() => toggleAdvance(t.id)}
                 />
               );
             })}
-            {linkedAdvance && !linkedAdvance.advance && !showExpenses ? (
-              <Chip
-                label={`${advanceTitle(linkedAdvance, categories.find((c) => c.id === linkedAdvance.categoryId)?.name)} ${formatYen(linkedAdvance.amount)}`}
-                selected
-                onPress={() => chooseAdvance(null)}
-              />
-            ) : null}
+            {showExpenses
+              ? null
+              : linkedAdvances
+                  .filter((t) => !advanceChoices.some((c) => c.id === t.id))
+                  .map((t) => (
+                    <Chip
+                      key={t.id}
+                      label={`${advanceTitle(t, categories.find((c) => c.id === t.categoryId)?.name)} ${formatYen(t.amount)}`}
+                      selected
+                      onPress={() => toggleAdvance(t.id)}
+                    />
+                  ))}
           </ChipRow>
           <TextLink
             title={showExpenses ? '支出の一覧を閉じる' : '立替にしていない支出から選ぶ'}
@@ -322,23 +347,43 @@ export function TransactionForm({
                   <Chip
                     key={t.id}
                     label={`${advanceTitle(t, categories.find((c) => c.id === t.categoryId)?.name)} ${formatYen(t.amount)}`}
-                    selected={t.id === linkedAdvance?.id}
-                    onPress={() => chooseAdvance(t.id)}
+                    selected={advanceIds.includes(t.id)}
+                    onPress={() => toggleAdvance(t.id)}
                   />
                 ))}
               </ChipRow>
             )
           ) : null}
-          {linkedAdvance ? (
+          {isReimbursement ? (
             <>
-              {(linkedAdvance.advance?.people.length ?? 0) > 0 ? (
+              {linkedAdvances.length > 1 ? (
+                <View style={styles.reimburseSum}>
+                  <Text style={styles.reimburseSumText}>
+                    {`${linkedAdvances.length} 件をまとめて回収・残り ${formatYen(remainingTotal)}`}
+                  </Text>
+                  <Text style={styles.methodAccount}>
+                    {amount < remainingTotal
+                      ? `受け取った額を古い順に割り当てます。足りない ${formatYen(remainingTotal - amount)} の分は回収待ちのままです。`
+                      : amount > remainingTotal
+                        ? `受け取った額を古い順に割り当てます。多い ${formatYen(amount - remainingTotal)} は最後の立替に足します。`
+                        : '受け取った額と同じです。全額を回収した立替は精算済みになります。'}
+                  </Text>
+                  {amount !== remainingTotal && remainingTotal > 0 ? (
+                    <TextLink
+                      title={`金額を合計の ${formatYen(remainingTotal)} にする`}
+                      onPress={() => setAmountText(String(remainingTotal))}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+              {advancePeopleNames.length > 0 ? (
                 <ChipRow>
-                  {linkedAdvance.advance!.people.map((p) => (
+                  {advancePeopleNames.map((name) => (
                     <Chip
-                      key={p.name}
-                      label={`${p.name}から`}
-                      selected={reimbursePerson === p.name}
-                      onPress={() => setReimbursePerson(reimbursePerson === p.name ? null : p.name)}
+                      key={name}
+                      label={`${name}から`}
+                      selected={reimbursePerson === name}
+                      onPress={() => setReimbursePerson(reimbursePerson === name ? null : name)}
                     />
                   ))}
                 </ChipRow>
@@ -349,15 +394,10 @@ export function TransactionForm({
                 placeholder="誰から（任意。例：田中さん）"
                 accessibilityLabel="誰からの回収か"
               />
-              {keepSplit ? (
-                <Text style={styles.methodAccount}>
-                  {`まとめて回収：${splitAdvances.map((t) => advanceTitle(t)).join('、')}。ほかの立替を選ぶと、その 1 件だけの回収になります。`}
-                </Text>
-              ) : null}
               <Text style={styles.methodAccount}>
-                {linkedAdvance.advance
-                  ? ''
-                  : 'この支出を立替（あとで回収する支出）にして、この入金を回収としてつなぎます。'}
+                {linkedAdvances.some((t) => !t.advance)
+                  ? '立替にしていない支出は立替（あとで回収する支出）にして、この入金を回収としてつなぎます。'
+                  : ''}
                 立替の回収は家計簿の収入には入れません。精算すると、立替額との差額が自分の出費になります。
               </Text>
             </>
@@ -563,6 +603,8 @@ const styles = StyleSheet.create({
   voiceNote: { fontSize: 11, color: colors.subText, lineHeight: 16 },
   methodAccount: { fontSize: 12, color: colors.subText, lineHeight: 18 },
   advance: { gap: spacing.sm },
+  reimburseSum: { gap: spacing.xs },
+  reimburseSumText: { fontSize: 14, fontWeight: '700', color: colors.text },
   personRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   personName: { fontSize: 14, fontWeight: '600', color: colors.text, minWidth: 64 },
   flexInput: { flex: 1, minWidth: 0 },

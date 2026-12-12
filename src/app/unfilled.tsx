@@ -7,17 +7,20 @@ import { saveTransaction } from '@/data/repo';
 import {
   advanceGroups,
   advanceTitle,
-  allocateReimbursement,
   openAdvances,
   peopleLabel,
   personFromMemo,
   reimbursableExpenses,
+  reimbursementLink,
+  reimbursementMemo,
+  remainingOf,
 } from '@/lib/advance';
 import { formatDate } from '@/lib/date';
 import { isUnfilled, UNKNOWN_CATEGORY_ID } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Transaction } from '@/types';
-import { Card, Chip, ChipRow, Empty, Input, Screen, TextLink } from '@/ui/components';
+import { Button, Card, Chip, ChipRow, Empty, Input, Screen, TextLink } from '@/ui/components';
+import { notify } from '@/ui/dialog';
 import { colors, spacing } from '@/ui/theme';
 
 /**
@@ -60,6 +63,8 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
   // 収入：立て替えた分を返してもらったお金なら、その立替（または立替にしていない支出）につなぐ
   const [reimbursing, setReimbursing] = useState(false);
   const [person, setPerson] = useState(personFromMemo(tx.memo) ?? '');
+  // 選んだ立替（いくつでも。まとめて返してもらったとき）
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const advances = tx.kind === 'income' ? openAdvances(transactions) : [];
   // 同じ内容の立替（大学朝食など）を、まとめて返してもらったとき
   const groups = tx.kind === 'income' ? advanceGroups(transactions, tx.date) : [];
@@ -76,27 +81,30 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
     saveTransaction(tx, { ...input, categoryId, memo: memo.trim() });
   }
 
-  function reimburse(advance: Transaction) {
-    const { id: _id, createdAt: _createdAt, ...input } = tx;
-    const who = person.trim() || null;
-    saveTransaction(tx, {
-      ...input,
-      categoryId: null,
-      memo: memo.trim() || `立替の回収：${advance.memo || '立替'}${who ? `（${who}）` : ''}`,
-      reimbursement: { advanceId: advance.id, person: who },
-    });
+  const selected = [...advances, ...expenses]
+    .filter((t) => selectedIds.includes(t.id))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+  const selectedRemaining = selected.reduce((sum, t) => sum + remainingOf(t, transactions), 0);
+
+  function toggle(id: string) {
+    setSelectedIds(selectedIds.includes(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id]);
   }
 
-  function reimburseGroup(memoOfGroup: string, list: Transaction[]) {
+  /** 選んだ立替（1 件ならその立替、2 件以上なら古い順に受け取った額まで割り当てる）の回収にする */
+  function reimburse(list: Transaction[]) {
     const { id: _id, createdAt: _createdAt, ...input } = tx;
     const who = person.trim() || null;
-    const split = allocateReimbursement(list, tx.amount, transactions);
-    if (split.length === 0) return;
+    const link = reimbursementLink(list, tx.amount, who, transactions);
+    if (!link) {
+      notify('選んだ立替は、もう全額を回収しています');
+      return;
+    }
+    const covered = link.split ? list.filter((t) => link.split!.some((x) => x.advanceId === t.id)) : list;
     saveTransaction(tx, {
       ...input,
       categoryId: null,
-      memo: memo.trim() || `立替の回収：${memoOfGroup} ${split.length} 件${who ? `（${who}）` : ''}`,
-      reimbursement: { advanceId: split[0].advanceId, person: who, split },
+      memo: memo.trim() || reimbursementMemo(covered, who),
+      reimbursement: link,
     });
   }
 
@@ -129,7 +137,7 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
       {reimbursing ? (
         <View style={styles.reimburse}>
           <Text style={styles.hint}>
-            どの支出を立て替えた分ですか？選ぶと回収としてつなぎます（家計簿の収入には入れません。立替にしていない支出は立替になります）。
+            どの支出を立て替えた分ですか？いくつでも選んで「回収にする」を押すと、回収としてつなぎます（家計簿の収入には入れません。立替にしていない支出は立替になります）。
           </Text>
           <Input
             value={person}
@@ -144,7 +152,7 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
                 key={g.memo}
                 label={`${g.memo} ${g.advances.length} 件 ${formatYen(g.advances.reduce((sum, t) => sum + t.amount, 0))}（${advanceTitle(g.advances[0]).split(' ')[0]}〜${advanceTitle(g.advances[g.advances.length - 1]).split(' ')[0]}）をまとめて回収`}
                 selected={false}
-                onPress={() => reimburseGroup(g.memo, g.advances)}
+                onPress={() => reimburse(g.advances)}
               />
             ))}
           </ChipRow>
@@ -154,8 +162,8 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
               <Chip
                 key={t.id}
                 label={`${advanceTitle(t, categoryName(t))} ${formatYen(t.amount)}${peopleLabel(t) ? `（${peopleLabel(t)}）` : ''}`}
-                selected={false}
-                onPress={() => reimburse(t)}
+                selected={selectedIds.includes(t.id)}
+                onPress={() => toggle(t.id)}
               />
             ))}
           </ChipRow>
@@ -166,11 +174,30 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
               <Chip
                 key={t.id}
                 label={`${advanceTitle(t, categoryName(t))} ${formatYen(t.amount)}`}
-                selected={false}
-                onPress={() => reimburse(t)}
+                selected={selectedIds.includes(t.id)}
+                onPress={() => toggle(t.id)}
               />
             ))}
           </ChipRow>
+          {selected.length > 0 ? (
+            <>
+              <Text style={styles.hint}>
+                {selected.length === 1
+                  ? `選んだ立替：残り ${formatYen(selectedRemaining)}`
+                  : `選んだ ${selected.length} 件：残り ${formatYen(selectedRemaining)}。受け取った ${formatYen(tx.amount)} を古い順に割り当てます${
+                      tx.amount < selectedRemaining
+                        ? `（足りない ${formatYen(selectedRemaining - tx.amount)} の分は回収待ちのまま）`
+                        : tx.amount > selectedRemaining
+                          ? `（多い ${formatYen(tx.amount - selectedRemaining)} は最後の立替に足します）`
+                          : ''
+                    }。`}
+              </Text>
+              <Button
+                title={selected.length === 1 ? 'この立替の回収にする' : `選んだ ${selected.length} 件の回収にする`}
+                onPress={() => reimburse(selected)}
+              />
+            </>
+          ) : null}
         </View>
       ) : null}
       <View style={styles.actions}>

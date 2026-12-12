@@ -9,7 +9,16 @@ import {
   type AppData,
 } from '@/data/state';
 import type { TransactionInput } from '@/types';
-import { advanceSummary, openAdvances, personFromMemo, reimbursableExpenses, splitEvenly } from '../advance';
+import {
+  advanceSummary,
+  openAdvances,
+  personFromMemo,
+  reimbursableExpenses,
+  reimbursedTotal,
+  reimbursementLink,
+  reimbursementMemo,
+  splitEvenly,
+} from '../advance';
 import { budgetStatuses, expenseByCategory, summarizeTransactions } from '../calc';
 
 // 11/20 の飲み会 ¥10,000 を銀行のカードで立て替え（田中・佐藤 各 ¥3,333 の予定）
@@ -224,5 +233,107 @@ describe('回収をつなげる支出・メモの相手', () => {
   it('「受け取った：たろう」から相手の名前', () => {
     expect(personFromMemo('受け取った：たろう')).toBe('たろう');
     expect(personFromMemo('給与')).toBeNull();
+  });
+});
+
+describe('いくつかの立替をまとめて回収（選んで）', () => {
+  // 大学朝食 ¥100 を 5 日分、立替で（相手なし）
+  function breakfasts(): AppData {
+    let data = saveAccount(seedData(), { id: 'bank', name: '銀行', type: 'bank', balance: 100000, sortOrder: 1 });
+    ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'].forEach((date, i) => {
+      data = saveTransaction(
+        data,
+        null,
+        {
+          kind: 'expense',
+          amount: 100,
+          categoryId: 'food',
+          accountId: 'bank',
+          toAccountId: null,
+          date,
+          memo: '大学朝食',
+          advance: { people: [], settled: false, ownAmount: null },
+        },
+        i + 1,
+      );
+    });
+    return data;
+  }
+
+  it('1 件ならその立替だけ（split なし）', () => {
+    const data = breakfasts();
+    const [first] = openAdvances(data.transactions);
+    expect(reimbursementLink([first], 100, 'たろう', data.transactions)).toEqual({
+      advanceId: first.id,
+      person: 'たろう',
+    });
+  });
+
+  it('ちょうどの額なら全部に割り当て、全部精算済みになる', () => {
+    let data = breakfasts();
+    const list = openAdvances(data.transactions);
+    const link = reimbursementLink(list, 500, null, data.transactions)!;
+    expect(link.split).toEqual(list.map((t) => ({ advanceId: t.id, amount: 100 })));
+    expect(link.advanceId).toBe(list[0].id);
+    data = saveTransaction(data, null, {
+      kind: 'income',
+      amount: 500,
+      categoryId: null,
+      accountId: 'bank',
+      toAccountId: null,
+      date: '2026-12-12',
+      memo: reimbursementMemo(list, null),
+      reimbursement: link,
+    });
+    expect(openAdvances(data.transactions)).toHaveLength(0);
+    expect(data.transactions.find((t) => t.kind === 'income')?.memo).toBe('立替の回収：大学朝食 5 件');
+  });
+
+  it('足りなければ古い順に割り当て、残りは回収待ちのまま', () => {
+    let data = breakfasts();
+    // 選ぶ順はばらばらでも、古い順に割り当てる
+    const list = openAdvances(data.transactions).reverse();
+    const link = reimbursementLink(list, 250, null, data.transactions)!;
+    expect(link.split!.map((s) => s.amount)).toEqual([100, 100, 50]);
+    data = saveTransaction(data, null, {
+      kind: 'income',
+      amount: 250,
+      categoryId: null,
+      accountId: 'bank',
+      toAccountId: null,
+      date: '2026-12-12',
+      memo: '',
+      reimbursement: link,
+    });
+    const open = openAdvances(data.transactions);
+    expect(open.map((t) => t.date)).toEqual(['2026-12-09', '2026-12-10', '2026-12-11']);
+    expect(reimbursedTotal(data.transactions, open[0].id)).toBe(50);
+  });
+
+  it('全額回収済みの立替だけなら割り当てられない', () => {
+    let data = breakfasts();
+    const list = openAdvances(data.transactions).slice(0, 2);
+    data = saveTransaction(data, null, {
+      kind: 'income',
+      amount: 200,
+      categoryId: null,
+      accountId: 'bank',
+      toAccountId: null,
+      date: '2026-12-12',
+      memo: '',
+      reimbursement: reimbursementLink(list, 200, null, data.transactions),
+    });
+    const again = data.transactions.filter((t) => list.some((x) => x.id === t.id));
+    expect(reimbursementLink(again, 200, null, data.transactions)).toBeNull();
+  });
+
+  it('メモ：1 件・同じ内容・違う内容', () => {
+    const t = (memo: string) => ({ memo }) as never;
+    expect(reimbursementMemo([t('飲み会')], '佐藤')).toBe('立替の回収：飲み会（佐藤）');
+    expect(reimbursementMemo([t('')], null)).toBe('立替の回収：立替');
+    expect(reimbursementMemo([t('大学朝食'), t('大学朝食')], null)).toBe('立替の回収：大学朝食 2 件');
+    expect(reimbursementMemo([t('ランチ'), t('映画'), t('本')], 'はなこ')).toBe(
+      '立替の回収：ランチ、映画 ほか 3 件（はなこ）',
+    );
   });
 });

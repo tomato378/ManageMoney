@@ -47,7 +47,7 @@ export function allocateReimbursement(
   let left = amount;
   for (const tx of sorted) {
     if (left <= 0) break;
-    const remaining = Math.max(0, tx.amount - reimbursedTotal(transactions, tx.id));
+    const remaining = remainingOf(tx, transactions);
     const part = Math.min(left, remaining);
     if (part <= 0) continue;
     split.push({ advanceId: tx.id, amount: part });
@@ -55,6 +55,39 @@ export function allocateReimbursement(
   }
   if (left > 0 && split.length > 0) split[split.length - 1].amount += left;
   return split;
+}
+
+/** 立替の残り（立替額 − 回収済み。0 未満にはしない） */
+export function remainingOf(tx: Transaction, transactions: Transaction[]): number {
+  return Math.max(0, tx.amount - reimbursedTotal(transactions, tx.id));
+}
+
+/**
+ * 選んだ立替（いくつでも）への回収のつながり。
+ * 1 件ならその立替だけ。2 件以上なら、受け取った額を古い順に残りの額まで割り当てる（split）。
+ * 選んだ立替がどれも回収し終わっていて割り当てられないときは null。
+ */
+export function reimbursementLink(
+  selected: Transaction[],
+  amount: number,
+  person: string | null,
+  transactions: Transaction[],
+): NonNullable<Transaction['reimbursement']> | null {
+  if (selected.length === 0) return null;
+  if (selected.length === 1) return { advanceId: selected[0].id, person };
+  const split = allocateReimbursement(selected, amount, transactions);
+  if (split.length === 0) return null;
+  return { advanceId: split[0].advanceId, person, split };
+}
+
+/** 回収の記録のメモ：「立替の回収：飲み会（佐藤）」「立替の回収：大学朝食 5 件」「立替の回収：ランチ、映画 2 件」 */
+export function reimbursementMemo(advances: Transaction[], person: string | null): string {
+  const memos = [...new Set(advances.map((t) => t.memo || '立替'))];
+  const what =
+    advances.length <= 1
+      ? (memos[0] ?? '立替')
+      : `${memos.slice(0, 2).join('、')}${memos.length > 2 ? ' ほか' : ''} ${advances.length} 件`;
+  return `立替の回収：${what}${person ? `（${person}）` : ''}`;
 }
 
 /**
