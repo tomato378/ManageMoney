@@ -3,9 +3,16 @@ import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
-import { deleteLoan, deleteLoanRepayment, recordLoanRepayment, saveLoan, saveLoanMonth } from '@/data/repo';
+import {
+  deleteLoan,
+  deleteLoanRepayment,
+  recordLoanRepayment,
+  saveLoan,
+  saveLoanMonth,
+  setBorrowing,
+} from '@/data/repo';
 import { addMonths, formatDate, formatMonth, monthOf } from '@/lib/date';
-import { loanSummary, monthDue } from '@/lib/loan';
+import { borrowedTotal, borrowingCandidates, borrowings, loanSummary, monthDue } from '@/lib/loan';
 import { formatYen, parseAmount } from '@/lib/money';
 import type { Loan, LoanMonth } from '@/types';
 import { Button, Card, Chip, ChipRow, Empty, Field, Input, Screen, SectionTitle, TextLink } from '@/ui/components';
@@ -98,6 +105,8 @@ export default function LoanScreen() {
               {Math.round(existing.shareRatio * 100)}% ＋ 利子です。
             </Text>
           </Card>
+
+          <BorrowingSection loan={existing} />
 
           <Card style={styles.card}>
             <SectionTitle title="月ごとの利益" />
@@ -222,6 +231,60 @@ function MonthRow({ loan, month }: { loan: Loan; month: string }) {
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/** 借りたお金（収入として記録している入金）を、この借金につなぐ・はずす。つなぐと月の収入に入らなくなる */
+function BorrowingSection({ loan }: { loan: Loan }) {
+  const { transactions, allAccounts } = useData();
+  const linked = borrowings(loan.id, transactions);
+  const total = borrowedTotal(loan.id, transactions);
+  const candidates = borrowingCandidates(loan.principal, transactions);
+  const accountName = (id: string | null) => allAccounts.find((a) => a.id === id)?.name;
+
+  return (
+    <Card style={styles.card}>
+      <SectionTitle title="借りたお金（収入につないだ記録）" />
+      <Text style={styles.hint}>
+        借りたお金が収入として記録されているときは、ここでつなぎます。つなぐと、その収入は月の収入に入らなくなります（口座の残高には入ったままです）。
+      </Text>
+      {linked.length === 0 ? <Empty message="まだつないでいません" /> : null}
+      {linked.map((t) => (
+        <View key={t.id} style={styles.repayment}>
+          <View style={styles.flex}>
+            <Text style={styles.repaymentTitle}>{`${formatDate(t.date)}　${formatYen(t.amount)}`}</Text>
+            <Text style={styles.hint}>{[t.memo || null, accountName(t.accountId)].filter(Boolean).join('・')}</Text>
+          </View>
+          <TextLink title="はずす" onPress={() => setBorrowing(t.id, null)} />
+        </View>
+      ))}
+      {linked.length > 0 ? (
+        <Text style={styles.hint}>
+          {total === loan.principal
+            ? `つないだ合計 ${formatYen(total)}（借りた額と同じです）`
+            : `つないだ合計 ${formatYen(total)}（借りた額 ${formatYen(loan.principal)}に対して${
+                total > loan.principal
+                  ? ' ' + formatYen(total - loan.principal) + ' 多い'
+                  : ' あと ' + formatYen(loan.principal - total)
+              }）`}
+        </Text>
+      ) : null}
+      <Text style={styles.subTitle}>収入から選んでつなぐ</Text>
+      {candidates.length === 0 ? <Empty message="つなげる収入がありません" /> : null}
+      {candidates.map((t) => (
+        <View key={t.id} style={styles.repayment}>
+          <View style={styles.flex}>
+            <Text style={styles.repaymentTitle}>{`${formatDate(t.date)}　${formatYen(t.amount)}`}</Text>
+            <Text style={styles.hint}>
+              {[t.amount === loan.principal ? '借りた額と同じ' : null, t.memo || null, accountName(t.accountId)]
+                .filter(Boolean)
+                .join('・')}
+            </Text>
+          </View>
+          <TextLink title="つなぐ" onPress={() => setBorrowing(t.id, loan.id)} />
+        </View>
+      ))}
+    </Card>
   );
 }
 

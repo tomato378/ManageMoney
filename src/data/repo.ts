@@ -111,6 +111,10 @@ export function saveLoanMonth(loanId: string, month: Parameters<typeof state.sav
   update((d) => state.saveLoanMonth(d, loanId, month, removeMonth));
 }
 
+export function setBorrowing(txId: string, loanId: string | null) {
+  update((d) => state.setBorrowing(d, txId, loanId));
+}
+
 export function recordLoanRepayment(loanId: string, input: state.LoanRepaymentInput) {
   update((d) => state.recordLoanRepayment(d, loanId, input));
 }

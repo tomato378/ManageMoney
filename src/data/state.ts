@@ -342,7 +342,16 @@ export function saveTransaction(
   input: TransactionInput,
   now = Date.now(),
 ): AppData {
-  const tx: Transaction = { ...input, id: before?.id ?? newId(), createdAt: before?.createdAt ?? now };
+  const tx: Transaction = {
+    ...input,
+    // 借りたお金の入金は収入だけ。つなぎ先の借金が無ければ外す
+    ...(input.borrowing &&
+    (input.kind !== 'income' || !(data.loans ?? []).some((l) => l.id === input.borrowing!.loanId))
+      ? { borrowing: null }
+      : {}),
+    id: before?.id ?? newId(),
+    createdAt: before?.createdAt ?? now,
+  };
   const next = resyncCardPayments(applyChange(ensureAdvance(data, input), before, tx), [before, tx]);
   const synced = resyncAdvances(next, [tx.id, ...reimbursedAdvanceIds(before ?? {}), ...reimbursedAdvanceIds(input)]);
   return settleCoveredAdvances(synced, input);
@@ -783,7 +792,30 @@ export function deleteLoan(data: AppData, id: string): AppData {
     const tx = r.txId ? next.transactions.find((t) => t.id === r.txId) : null;
     if (tx) next = deleteTransaction(next, tx);
   }
-  return { ...next, loans: (next.loans ?? []).filter((l) => l.id !== id) };
+  return {
+    ...next,
+    // つないでいた借りたお金の入金は、ふつうの収入に戻る
+    transactions: next.transactions.map((t) => (t.borrowing?.loanId === id ? { ...t, borrowing: null } : t)),
+    loans: (next.loans ?? []).filter((l) => l.id !== id),
+  };
+}
+
+/**
+ * 収入を借りたお金の入金として借金につなぐ（loanId が null ならはずす）。
+ * 口座の残高は動かさない。カテゴリ・特別な収入は外す。立替の回収・収入でない取引は変えない
+ */
+export function setBorrowing(data: AppData, txId: string, loanId: string | null): AppData {
+  if (loanId && !(data.loans ?? []).some((l) => l.id === loanId)) return data;
+  let changed = false;
+  const transactions = data.transactions.map((t) => {
+    if (t.id !== txId || t.kind !== 'income') return t;
+    if (loanId && (t.reimbursement || t.special)) return t;
+    if ((t.borrowing?.loanId ?? null) === loanId) return t;
+    changed = true;
+    if (!loanId) return { ...t, borrowing: null };
+    return { ...t, borrowing: { loanId }, categoryId: null };
+  });
+  return changed ? { ...data, transactions } : data;
 }
 
 /** 月の利益・利子を入れる（同じ月は上書き。利益が空・0 で利子も無ければ行を消す） */

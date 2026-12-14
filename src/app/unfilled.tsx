@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useData } from '@/data/DataProvider';
-import { saveTransaction } from '@/data/repo';
+import { saveTransaction, setBorrowing } from '@/data/repo';
 import {
   advanceGroups,
   advanceTitle,
@@ -58,10 +58,12 @@ export default function UnfilledScreen() {
 }
 
 function UnfilledItem({ tx }: { tx: Transaction }) {
-  const { allAccounts, categories, transactions } = useData();
+  const { allAccounts, categories, transactions, loans } = useData();
   const [memo, setMemo] = useState(tx.memo);
   // 収入：立て替えた分を返してもらったお金なら、その立替（または立替にしていない支出）につなぐ
   const [reimbursing, setReimbursing] = useState(false);
+  // 収入：借りたお金なら、その借金につなぐ
+  const [borrowing, setBorrowingOpen] = useState(false);
   const [person, setPerson] = useState(personFromMemo(tx.memo) ?? '');
   // 選んだ立替（いくつでも。まとめて返してもらったとき）
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -133,7 +135,27 @@ function UnfilledItem({ tx }: { tx: Transaction }) {
         {tx.kind === 'income' ? (
           <Chip label="立替の回収" icon="people" selected={reimbursing} onPress={() => setReimbursing(!reimbursing)} />
         ) : null}
+        {tx.kind === 'income' && loans.length > 0 ? (
+          <Chip label="借りたお金" icon="cash" selected={borrowing} onPress={() => setBorrowingOpen(!borrowing)} />
+        ) : null}
       </ChipRow>
+      {borrowing ? (
+        <View style={styles.reimburse}>
+          <Text style={styles.hint}>
+            どの借金で入ったお金ですか？選ぶと借金につなぎます（家計簿の収入には入れません。口座の残高には入ったままです）。
+          </Text>
+          <ChipRow>
+            {loans.map((l) => (
+              <Chip
+                key={l.id}
+                label={`${l.name} ${formatYen(l.principal)}`}
+                selected={false}
+                onPress={() => setBorrowing(tx.id, l.id)}
+              />
+            ))}
+          </ChipRow>
+        </View>
+      ) : null}
       {reimbursing ? (
         <View style={styles.reimburse}>
           <Text style={styles.hint}>

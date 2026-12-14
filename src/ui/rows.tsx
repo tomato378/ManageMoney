@@ -23,7 +23,7 @@ export function TransactionRow({
   accounts: Account[];
   showDate?: boolean;
 }) {
-  const { allPaymentMethods, allAccounts, transactions } = useData();
+  const { allPaymentMethods, allAccounts, transactions, loans } = useData();
   // 残高の基準日より前などで、残高を動かしていない取引
   const recordOnly = recordOnlyAccountIds({ accounts: allAccounts, transactions }, tx);
   const category = categories.find((c) => c.id === tx.categoryId);
@@ -38,7 +38,9 @@ export function TransactionRow({
         : `資金移動 ${accountName(tx.accountId) ?? '?'} → ${accountName(tx.toAccountId) ?? '?'}`
       : tx.reimbursement
         ? '立替の回収'
-        : (category?.name ?? '未分類');
+        : tx.borrowing
+          ? '借りたお金'
+          : (category?.name ?? '未分類');
   const subtitle = [
     showDate ? formatDate(tx.date) : null,
     tx.memo || null,
@@ -53,6 +55,7 @@ export function TransactionRow({
         : '記録のみ（残高は動かさない）'
       : null,
     tx.reimbursement?.split?.length ? `まとめて回収（${tx.reimbursement.split.length} 件）` : null,
+    tx.borrowing ? `借金：${loans.find((l) => l.id === tx.borrowing?.loanId)?.name ?? '?'}` : null,
     tx.advance
       ? tx.advance.settled
         ? `立替・精算済み（自分の分 ${formatYen(tx.advance.ownAmount ?? 0)}）`
@@ -71,8 +74,8 @@ export function TransactionRow({
           <IconBadge icon="swap-horizontal" color={colors.transfer} />
         ) : (
           <IconBadge
-            icon={tx.reimbursement ? 'return-down-back' : (category?.icon ?? 'help')}
-            color={tx.reimbursement ? colors.income : (category?.color ?? colors.subText)}
+            icon={tx.reimbursement ? 'return-down-back' : tx.borrowing ? 'cash' : (category?.icon ?? 'help')}
+            color={tx.reimbursement || tx.borrowing ? colors.income : (category?.color ?? colors.subText)}
           />
         )
       }

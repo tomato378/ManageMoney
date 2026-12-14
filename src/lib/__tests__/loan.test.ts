@@ -5,13 +5,15 @@ import {
   saveAccount,
   saveLoan,
   saveLoanMonth,
+  saveTransaction,
   seedData,
+  setBorrowing,
   type AppData,
 } from '@/data/state';
 import { summarizeTransactions, totalAssets } from '../calc';
 import { mergeAppData } from '../merge';
 import { normalizeData, parseBackup, serializeBackup } from '../backup';
-import { loanSummary, monthDue } from '../loan';
+import { borrowedTotal, borrowingCandidates, borrowings, loanSummary, monthDue } from '../loan';
 import type { Loan } from '@/types';
 
 const loan = (extra: Partial<Loan> = {}): Omit<Loan, 'id'> => ({
@@ -142,5 +144,88 @@ describe('保存・同期', () => {
     const merged = mergeAppData(base, local, remote);
     expect(merged.loans.map((l) => l.id).sort()).toEqual(['l1', 'l2']);
     expect(merged.loans.find((l) => l.id === 'l1')!.repayments).toHaveLength(1);
+  });
+});
+
+describe('借りたお金の入金（収入から外して借金につなぐ）', () => {
+  const income = (amount: number, date: string, extra = {}) =>
+    ({
+      kind: 'income',
+      amount,
+      categoryId: 'other-income',
+      accountId: 'bank',
+      toAccountId: null,
+      date,
+      memo: '',
+      ...extra,
+    }) as const;
+
+  function withIncome(): { data: AppData; txId: string } {
+    let { data } = setup();
+    data = saveTransaction(data, null, income(260000, '2026-09-01', { memo: '借りた' }));
+    return { data, txId: data.transactions[0].id };
+  }
+
+  it('つなぐと月の収入に入らず、口座の残高は変わらない。はずすと戻る', () => {
+    let { data, txId } = withIncome();
+    expect(summarizeTransactions(data.transactions).income).toBe(260000);
+    const balance = data.accounts.find((a) => a.id === 'bank')!.balance;
+    data = setBorrowing(data, txId, 'l1');
+    expect(summarizeTransactions(data.transactions).income).toBe(0);
+    expect(data.accounts.find((a) => a.id === 'bank')!.balance).toBe(balance);
+    expect(data.transactions[0]).toMatchObject({ borrowing: { loanId: 'l1' }, categoryId: null, amount: 260000 });
+    data = setBorrowing(data, txId, null);
+    expect(summarizeTransactions(data.transactions).income).toBe(260000);
+    expect(data.transactions[0].borrowing).toBeNull();
+  });
+
+  it('1 つの借金に複数つなげる。合計と候補（同じ額が先頭・つないだものは出ない）', () => {
+    let { data, txId } = withIncome();
+    data = saveTransaction(data, null, income(5000, '2026-12-01'));
+    data = saveTransaction(data, null, income(100000, '2026-12-10'));
+    const small = data.transactions.find((t) => t.amount === 5000)!;
+    expect(borrowingCandidates(260000, data.transactions).map((t) => t.amount)).toEqual([260000, 100000, 5000]);
+    data = setBorrowing(data, txId, 'l1');
+    data = setBorrowing(data, small.id, 'l1');
+    expect(borrowedTotal('l1', data.transactions)).toBe(265000);
+    expect(borrowings('l1', data.transactions).map((t) => t.amount)).toEqual([5000, 260000]);
+    expect(borrowingCandidates(260000, data.transactions).map((t) => t.amount)).toEqual([100000]);
+  });
+
+  it('収入でない取引・立替の回収・特別な収入・ない借金には、つなげない', () => {
+    let { data } = setup();
+    data = saveTransaction(data, null, {
+      kind: 'expense',
+      amount: 1000,
+      categoryId: 'food',
+      accountId: 'bank',
+      toAccountId: null,
+      date: '2026-12-01',
+      memo: '',
+    });
+    data = saveTransaction(data, null, income(40000, '2026-12-02', { special: true }));
+    const expense = data.transactions[0];
+    const special = data.transactions[1];
+    expect(setBorrowing(data, expense.id, 'l1')).toBe(data);
+    expect(setBorrowing(data, special.id, 'l1')).toBe(data);
+    expect(setBorrowing(data, special.id, 'nothing')).toBe(data);
+  });
+
+  it('借金を消すと、つないだ入金はふつうの収入に戻る。借金のない保存は外す', () => {
+    let { data, txId } = withIncome();
+    data = setBorrowing(data, txId, 'l1');
+    data = deleteLoan(data, 'l1');
+    expect(data.transactions[0].borrowing).toBeNull();
+    expect(summarizeTransactions(data.transactions).income).toBe(260000);
+    // つなぎ先の借金が無い入力は、borrowing を落として保存する
+    const saved = saveTransaction(data, null, income(1000, '2026-12-03', { borrowing: { loanId: 'gone' } }));
+    expect(saved.transactions[saved.transactions.length - 1].borrowing).toBeNull();
+  });
+
+  it('バックアップの往復で残る', () => {
+    let { data, txId } = withIncome();
+    data = setBorrowing(data, txId, 'l1');
+    const restored = parseBackup(serializeBackup(data));
+    expect(restored.ok && restored.data.transactions[0].borrowing).toEqual({ loanId: 'l1' });
   });
 });

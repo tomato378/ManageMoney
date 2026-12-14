@@ -54,14 +54,14 @@ export interface MonthSummary {
 
 /**
  * 家計簿（収支・カテゴリ別・予算）で数える金額。口座の残高は常に amount で動く。
- * - 立替の回収は収入に入れない（0）
+ * - 立替の回収・借りたお金の入金は収入に入れない（0）
  * - 精算した立替は自分の分（ownAmount）だけ。精算前は全額
  * - 特別な支出・収入は入れない（0）
  */
 export function householdAmount(tx: Transaction): number {
   // 特別な支出・収入は普段の収支に入れない（specialTotals で別に数える）
   if (tx.special) return 0;
-  if (tx.kind === 'income' && tx.reimbursement) return 0;
+  if (tx.kind === 'income' && (tx.reimbursement || tx.borrowing)) return 0;
   if (tx.kind === 'expense' && tx.advance?.settled) return tx.advance.ownAmount ?? 0;
   return tx.amount;
 }

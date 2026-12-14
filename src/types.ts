@@ -117,6 +117,8 @@ export interface Transaction {
    * 口座の残高・総資産には入るが、普段の収支（カテゴリ別・予算・月ごとの支出）には入れない
    */
   special?: boolean;
+  /** 借りたお金の入金（収入だけ）：つなぎ先の借金。口座の残高には入るが、家計簿の収入には入れない */
+  borrowing?: { loanId: string } | null;
   createdAt: number;
 }
 

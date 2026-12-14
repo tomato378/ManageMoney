@@ -68,7 +68,7 @@ export function TransactionForm({
   /** 画面を開いたらすぐ聞き始めるか */
   autoStartVoice?: boolean;
 }) {
-  const { accounts, allAccounts, categories, paymentMethods, transactions, subscriptions } = useData();
+  const { accounts, allAccounts, categories, paymentMethods, transactions, subscriptions, loans } = useData();
   const subscription = subscriptions.find((s) => s.id === before?.recurring?.subscriptionId) ?? null;
   const [kind, setKind] = useState(initial.kind);
   const [amountText, setAmountText] = useState(initial.amount ? String(initial.amount) : '');
@@ -96,6 +96,8 @@ export function TransactionForm({
   const initialAdvanceIds = reimbursedAdvanceIds(initial);
   const [advanceIds, setAdvanceIds] = useState<string[]>(initialAdvanceIds);
   const [reimbursePerson, setReimbursePerson] = useState(initial.reimbursement?.person ?? null);
+  // 借りたお金の入金（収入）：つなぎ先の借金。立替の回収とは同時に選べない
+  const [loanId, setLoanId] = useState<string | null>(initial.borrowing?.loanId ?? null);
   // 回収先に、立替にしていないふつうの支出も出すか
   const [showExpenses, setShowExpenses] = useState(false);
 
@@ -124,6 +126,9 @@ export function TransactionForm({
     .filter((t): t is Transaction => !!t)
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
   const isReimbursement = kind === 'income' && linkedAdvances.length > 0;
+  const linkedLoan = kind === 'income' && !isReimbursement ? (loans.find((l) => l.id === loanId) ?? null) : null;
+  // カテゴリ・特別な収入を選ばない収入（立替の回収・借りたお金）
+  const noCategory = isReimbursement || !!linkedLoan;
   // この記録のほかの回収（今の記録を直すときは、自分の分を数えない）
   const otherRecords = transactions.filter((t) => t.id !== before?.id);
   // 選んだ立替の残り（まだ回収していない額）の合計
@@ -239,21 +244,28 @@ export function TransactionForm({
     const input: TransactionInput = {
       kind,
       amount,
-      categoryId: kind === 'transfer' || isReimbursement ? null : (selectedCategoryId ?? kindCategories[0]?.id ?? null),
+      categoryId: kind === 'transfer' || noCategory ? null : (selectedCategoryId ?? kindCategories[0]?.id ?? null),
       accountId,
       toAccountId: kind === 'transfer' ? toAccountId : null,
       paymentMethodId: kind === 'expense' ? paymentMethodId : null,
       date,
       afterBalanceCheck: afterCheck,
       // 回収のメモが空なら、立替の画面で記録したときと同じ「立替の回収：飲み会（佐藤）」にする
-      memo: memo.trim() || (isReimbursement ? reimbursementMemo(coveredAdvances, reimbursePerson?.trim() || null) : ''),
+      memo:
+        memo.trim() ||
+        (isReimbursement
+          ? reimbursementMemo(coveredAdvances, reimbursePerson?.trim() || null)
+          : linkedLoan
+            ? `借入：${linkedLoan.name}`
+            : ''),
       // 自動で作った振替（カードの引き落とし）は、直しても印を残す（同じ月の分を二重に作らないため）
       ...(before?.auto ? { auto: before.auto } : {}),
       // 明細から取り込んだ記録は、直しても目印を残す（もう一度取り込んだときに二重にしないため）
       ...(before?.importKey ? { importKey: before.importKey } : {}),
       // 定期の支払いの記録は、直しても印を残す（同じ支払日の分を二重に作らないため）
       ...(before?.recurring ? { recurring: before.recurring } : {}),
-      special: kind !== 'transfer' && !isReimbursement && special ? true : undefined,
+      special: kind !== 'transfer' && !noCategory && special ? true : undefined,
+      borrowing: linkedLoan ? { loanId: linkedLoan.id } : null,
       advance: keepAdvance
         ? {
             people: advancePeople,
@@ -405,7 +417,23 @@ export function TransactionForm({
         </Field>
       ) : null}
 
-      {kind !== 'transfer' && !isReimbursement ? (
+      {kind === 'income' && loans.length > 0 && !isReimbursement ? (
+        <Field label="借りたお金（借金でお金が入った）">
+          <ChipRow>
+            <Chip label="借りたお金ではない" selected={!linkedLoan} onPress={() => setLoanId(null)} />
+            {loans.map((l) => (
+              <Chip key={l.id} label={l.name} selected={linkedLoan?.id === l.id} onPress={() => setLoanId(l.id)} />
+            ))}
+          </ChipRow>
+          {linkedLoan ? (
+            <Text style={styles.methodAccount}>
+              借りたお金は収入に入れません（口座の残高には入ります）。借金「{linkedLoan.name}」の画面に出ます。
+            </Text>
+          ) : null}
+        </Field>
+      ) : null}
+
+      {kind !== 'transfer' && !noCategory ? (
         <Field label="カテゴリ">
           <ChipRow>
             {kindCategories.map((c) => (
@@ -554,7 +582,7 @@ export function TransactionForm({
         <Input value={memo} onChangeText={setMemo} placeholder="任意" />
       </Field>
 
-      {kind !== 'transfer' && !isReimbursement ? (
+      {kind !== 'transfer' && !noCategory ? (
         <Field label={kind === 'expense' ? '普段の支出か' : '普段の収入か'}>
           <ChipRow>
             <Chip
