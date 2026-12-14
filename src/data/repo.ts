@@ -99,6 +99,26 @@ export function deleteSubscription(id: string) {
   update((d) => state.deleteSubscription(d, id));
 }
 
+export function saveLoan(loan: Parameters<typeof state.saveLoan>[1]) {
+  update((d) => state.saveLoan(d, loan));
+}
+
+export function deleteLoan(id: string) {
+  update((d) => state.deleteLoan(d, id));
+}
+
+export function saveLoanMonth(loanId: string, month: Parameters<typeof state.saveLoanMonth>[2], removeMonth?: string) {
+  update((d) => state.saveLoanMonth(d, loanId, month, removeMonth));
+}
+
+export function recordLoanRepayment(loanId: string, input: state.LoanRepaymentInput) {
+  update((d) => state.recordLoanRepayment(d, loanId, input));
+}
+
+export function deleteLoanRepayment(loanId: string, repaymentId: string) {
+  update((d) => state.deleteLoanRepayment(d, loanId, repaymentId));
+}
+
 export function subscribeFromTransaction(
   txId: string,
   sub: Parameters<typeof state.subscribeFromTransaction>[2],

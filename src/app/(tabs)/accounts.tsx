@@ -7,6 +7,7 @@ import { totalAssets, totalsByAccountType } from '@/lib/calc';
 import { nextPayment } from '@/lib/cardBilling';
 import { today } from '@/lib/date';
 import { balanceCheckReason } from '@/lib/tasks';
+import { loanSummary } from '@/lib/loan';
 import { formatYen } from '@/lib/money';
 import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/lib/defaults';
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
@@ -15,7 +16,7 @@ import { AssetTrendCard } from '@/ui/AssetTrend';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
-  const { accounts, allAccounts, paymentMethods, transactions } = useData();
+  const { accounts, allAccounts, paymentMethods, transactions, loans } = useData();
   const archived = allAccounts.filter((a) => a.archived);
 
   /** 削除した口座を戻す（取引は残っているので、戻すと残高・一覧にまた出る） */
@@ -105,6 +106,35 @@ export default function AccountsScreen() {
             ))}
           </Card>
         ) : null}
+
+        <Card>
+          <SectionTitle
+            title="借金・貸し借り"
+            action={
+              <TextLink
+                title="＋ 追加"
+                onPress={() => router.push({ pathname: '/loan/[id]', params: { id: 'new' } })}
+              />
+            }
+          />
+          <Text style={styles.cardHint}>
+            元手を借りて運用するときなどの借金です。総資産・月の収支には入れず、残りと返済を別に記録します。
+          </Text>
+          {loans.length === 0 ? <Empty message="まだ登録されていません" /> : null}
+          {loans.map((l) => {
+            const s = loanSummary(l);
+            return (
+              <Row
+                key={l.id}
+                onPress={() => router.push({ pathname: '/loan/[id]', params: { id: l.id } })}
+                left={<IconBadge icon="cash" color={colors.expense} />}
+                title={l.name}
+                subtitle={`借りた ${formatYen(l.principal)}・返した ${formatYen(s.repaid)}${l.lender ? `・${l.lender}` : ''}`}
+                right={<Amount value={-s.remaining} color={s.remaining > 0 ? colors.expense : colors.subText} />}
+              />
+            );
+          })}
+        </Card>
 
         <Card>
           <SectionTitle

@@ -19,6 +19,9 @@ import {
   type CardBilling,
   type Category,
   type Goal,
+  type Loan,
+  type LoanMonth,
+  type LoanRepayment,
   type PaymentMethod,
   type Subscription,
   type Transaction,
@@ -35,6 +38,8 @@ export interface AppData {
   goals: Goal[];
   /** 定期の支払い（サブスク） */
   subscriptions: Subscription[];
+  /** 借金（総資産・収支には入れない） */
+  loans: Loan[];
   settings: AppSettings;
 }
 
@@ -54,6 +59,7 @@ export function seedData(): AppData {
     budgets: [],
     goals: [],
     subscriptions: [],
+    loans: [],
     settings: {
       ...DEFAULT_SETTINGS,
       quickCategoryIds: [...DEFAULT_SETTINGS.quickCategoryIds],
@@ -212,9 +218,10 @@ export function archivePaymentMethod(data: AppData, id: string): AppData {
   };
 }
 
-type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions'> & {
+type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions' | 'loans'> & {
   paymentMethods?: PaymentMethod[];
   subscriptions?: Subscription[];
+  loans?: Loan[];
   settings: Partial<AppSettings> & { defaultAccountId?: string | null };
 };
 
@@ -227,11 +234,13 @@ type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions'>
 export function migratePaymentMethods(data: LegacyData): AppData {
   const { defaultAccountId, ...settings } = data.settings;
   const subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  const loans = Array.isArray(data.loans) ? data.loans : [];
   if (Array.isArray(data.paymentMethods)) {
     return {
       ...data,
       paymentMethods: data.paymentMethods,
       subscriptions,
+      loans,
       settings: { ...DEFAULT_SETTINGS, ...settings },
     };
   }
@@ -257,6 +266,7 @@ export function migratePaymentMethods(data: LegacyData): AppData {
     accounts: data.accounts.map(({ cardLast4: _cardLast4, ...a }) => a),
     paymentMethods: methods,
     subscriptions,
+    loans,
     settings: { ...DEFAULT_SETTINGS, ...settings, defaultPaymentMethodId: defaultMethod?.id ?? null },
   };
 }
@@ -756,4 +766,103 @@ export function settleCardPayments(
     };
   }
   return { data: next, created };
+}
+
+// ---- 借金（総資産・収支には入れない） ----
+
+export function saveLoan(data: AppData, loan: WithOptionalId<Loan>): AppData {
+  const loans = data.loans ?? [];
+  return { ...data, loans: upsert(loans, { ...loan, id: loan.id ?? newId() }) };
+}
+
+/** 借金を消す。口座からの支払いとして記録した返済の支出も消す */
+export function deleteLoan(data: AppData, id: string): AppData {
+  const loan = (data.loans ?? []).find((l) => l.id === id);
+  let next = data;
+  for (const r of loan?.repayments ?? []) {
+    const tx = r.txId ? next.transactions.find((t) => t.id === r.txId) : null;
+    if (tx) next = deleteTransaction(next, tx);
+  }
+  return { ...next, loans: (next.loans ?? []).filter((l) => l.id !== id) };
+}
+
+/** 月の利益・利子を入れる（同じ月は上書き。利益が空・0 で利子も無ければ行を消す） */
+export function saveLoanMonth(data: AppData, loanId: string, month: LoanMonth | null, removeMonth?: string): AppData {
+  return {
+    ...data,
+    loans: (data.loans ?? []).map((l) => {
+      if (l.id !== loanId) return l;
+      const rest = l.months.filter((m) => m.month !== (month?.month ?? removeMonth));
+      return { ...l, months: month ? [...rest, month] : rest };
+    }),
+  };
+}
+
+export interface LoanRepaymentInput {
+  date: string;
+  /** 返した額（利子込み） */
+  amount: number;
+  interest: number;
+  /** 口座からの支払いも記録するなら、その口座（特別な支出を 1 件作る） */
+  fromAccountId: string | null;
+}
+
+/** 返済を記録する。口座を選んだときは、その口座の特別な支出（普段の収支に入れない）も作る */
+export function recordLoanRepayment(
+  data: AppData,
+  loanId: string,
+  input: LoanRepaymentInput,
+  now = Date.now(),
+): AppData {
+  const loan = (data.loans ?? []).find((l) => l.id === loanId);
+  if (!loan || input.amount <= 0) return data;
+  let next = data;
+  let txId: string | null = null;
+  if (input.fromAccountId) {
+    const knownIds = new Set(next.transactions.map((t) => t.id));
+    next = saveTransaction(
+      next,
+      null,
+      {
+        kind: 'expense',
+        amount: input.amount,
+        categoryId: next.categories.some((c) => c.id === 'other-expense') ? 'other-expense' : null,
+        accountId: input.fromAccountId,
+        toAccountId: null,
+        paymentMethodId: null,
+        date: input.date,
+        memo: `借金の返済：${loan.name}`,
+        special: true,
+      },
+      now,
+    );
+    // saveTransaction は取引の ID を自分で作るので、いま増えた取引（自動の振替ではないもの）の ID を結ぶ
+    txId = next.transactions.find((t) => !knownIds.has(t.id) && !t.auto)?.id ?? null;
+  }
+  const repayment: LoanRepayment = {
+    id: newId(),
+    date: input.date,
+    amount: input.amount,
+    interest: Math.min(Math.max(0, input.interest), input.amount),
+    txId,
+  };
+  return {
+    ...next,
+    loans: (next.loans ?? []).map((l) => (l.id === loanId ? { ...l, repayments: [...l.repayments, repayment] } : l)),
+  };
+}
+
+/** 返済の記録を消す。口座からの支払いとして記録した支出も消す */
+export function deleteLoanRepayment(data: AppData, loanId: string, repaymentId: string): AppData {
+  const loan = (data.loans ?? []).find((l) => l.id === loanId);
+  const repayment = loan?.repayments.find((r) => r.id === repaymentId);
+  if (!loan || !repayment) return data;
+  const tx = repayment.txId ? data.transactions.find((t) => t.id === repayment.txId) : null;
+  const next = tx ? deleteTransaction(data, tx) : data;
+  return {
+    ...next,
+    loans: (next.loans ?? []).map((l) =>
+      l.id === loanId ? { ...l, repayments: l.repayments.filter((r) => r.id !== repaymentId) } : l,
+    ),
+  };
 }

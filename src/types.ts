@@ -163,6 +163,52 @@ export interface Subscription {
   sortOrder: number;
 }
 
+/**
+ * 借金（元手を借りて運用するときなど）。総資産・月の収支には入れず、別に記録する。
+ * 返済は「その月の利益 × shareRatio ＋ 利子」。月の利益は自分で入力する。
+ */
+export interface Loan {
+  id: string;
+  /** 例「ハネウマの元手」 */
+  name: string;
+  /** 貸してくれた人（任意） */
+  lender: string;
+  /** 借りた額 */
+  principal: number;
+  /** 借りた日（YYYY-MM-DD） */
+  startDate: string;
+  /** 利益のうち返す割合（0.5 なら半分） */
+  shareRatio: number;
+  /** 運用する口座（ハネウマなど。任意） */
+  accountId: string | null;
+  /** 月ごとの利益（手で入力）と利子（決まったら入力） */
+  months: LoanMonth[];
+  repayments: LoanRepayment[];
+  note: string;
+  sortOrder: number;
+}
+
+export interface LoanMonth {
+  /** YYYY-MM */
+  month: string;
+  /** その月の利益（損失はマイナス） */
+  profit: number;
+  /** その月の利子（決まっていなければ null） */
+  interest: number | null;
+}
+
+export interface LoanRepayment {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** 返した額（利子込み） */
+  amount: number;
+  /** そのうち利子の分 */
+  interest: number;
+  /** 口座からの支払いとして記録した特別な支出の ID（記録していなければ null） */
+  txId: string | null;
+}
+
 export interface Budget {
   /** カテゴリ予算は categoryId、全体予算は TOTAL_BUDGET_ID */
   id: string;

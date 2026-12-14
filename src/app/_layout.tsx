@@ -28,6 +28,7 @@ export default function RootLayout() {
         <Stack.Screen name="budget/[id]" options={{ title: '予算' }} />
         <Stack.Screen name="goal/[id]" options={{ title: '目標' }} />
         <Stack.Screen name="subscription/[id]" options={{ title: '定期の支払い' }} />
+        <Stack.Screen name="loan/[id]" options={{ title: '借金' }} />
         <Stack.Screen name="receipt" options={{ title: 'レシートを読み取る' }} />
         <Stack.Screen name="inbox/index" options={{ title: '未登録のレシート' }} />
         <Stack.Screen name="capture" options={{ headerShown: false }} />

@@ -11,6 +11,7 @@ import { ACCOUNT_TYPES } from '@/lib/defaults';
 import { formatYen, parseAmount } from '@/lib/money';
 import type { AccountType, CardBilling } from '@/types';
 import { BalanceBreakdownCard } from '@/ui/BalanceBreakdownCard';
+import { PerformanceCard } from '@/ui/PerformanceCard';
 import { Button, Card, Chip, ChipRow, Field, Input, Screen, Segmented } from '@/ui/components';
 import { confirmAsync, notify } from '@/ui/dialog';
 import { colors, spacing } from '@/ui/theme';
@@ -172,6 +173,9 @@ export default function AccountEditScreen() {
           </Text>
         )}
       </Field>
+      {existing && (existing.type === 'securities' || existing.type === 'crypto') ? (
+        <PerformanceCard account={existing} />
+      ) : null}
       {existing ? <BalanceBreakdownCard account={existing} /> : null}
       {type === 'credit' ? (
         <Card style={styles.billing}>
