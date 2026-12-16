@@ -700,7 +700,7 @@ export default function ImportScreen() {
                   ? `・${ruleFixCount} 件を「${ruleFixes.join('」「')}」にそろえる（立替にする店は立替にします）`
                   : null,
                 transferFixes.length > 0
-                  ? `・支出・収入として入ったことら送金 ${transferFixes.length} 件を、資金移動（${transferFixNames.join('・')}との移動。収支に入れない）に直す`
+                  ? `・支出・収入として入ったことら送金・FX の入出金 ${transferFixes.length} 件を、資金移動（${transferFixNames.join('・')}との移動。収支に入れない）に直す`
                   : null,
                 cardFixes.length > 0
                   ? `・カードの請求として支出に入った ${cardFixes.length} 件（${formatYen(cardFixes.reduce((sum, f) => sum + f.tx.amount, 0))}）を、クレジット支払い（${cardFixNames.join('・')}への支払い。収支に入れない）に直す（カードの明細の利用と二重に支出になっていたものです）`

@@ -810,6 +810,27 @@ export function kotoraPartner(account: Account, ctx: SuggestContext): Account | 
   return banks.length === 1 ? banks[0] : null;
 }
 
+/**
+ * FX 業者（XM・HFM・AXIARY など）への入金・出金。銀行の明細には、業者そのものではなく決済会社の名前で出る
+ * （ネットプロックス＝XM、KS キャピタル・マスターマインドグループ＝HFM、マックスコネクト＝AXIARY など）
+ */
+const FX_BROKER =
+  /ネ[ツッ]トプロ[ツッ]クス|K\s?S\s?キ[ヤャ]ピタル|マスタ[-ー]マインド|マ[ツッ]クスコネクト|(?<![a-z])(xm|hfm|axiary)(?![a-z])/i;
+/** 出金（業者から銀行への振込）だけで見る決済会社の名前（ふつうの収入と紛れないよう、入った側だけ） */
+const FX_PAYOUT = /フロンテイア|フロンティア/;
+
+/** FX の入金・出金の明細か（out：銀行から出た＝業者への入金、in：銀行に入った＝業者からの出金） */
+export function isFxRow(row: StatementRow, account: Account): boolean {
+  if (account.type === 'credit') return false;
+  const text = rowText(row, account.type);
+  return FX_BROKER.test(text) || (row.direction === 'in' && FX_PAYOUT.test(text));
+}
+
+/** FX の資金を持つ口座：名前に「ハネウマ」「FX」「XM」「HFM」「AXIARY」などが入った、証券・その他の口座 */
+export function fxAccount(account: Account, ctx: SuggestContext): Account | null {
+  return accountNamed(ctx, ['securities', 'other'], /ハネウマ|FX|為替|XM|HFM|AXIARY/i, account.id);
+}
+
 /** 取引方法・相手の文字から、使ったクレジットカードの口座を探す（下4桁 → 口座の名前 → カードが 1 枚だけならそれ） */
 export function findCardAccount(text: string, ctx: SuggestContext): Account | null {
   const cards = ctx.accounts.filter((a) => a.type === 'credit' && !a.archived);
@@ -926,6 +947,11 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
       const partner = kotoraPartner(account, ctx);
       return partner ? transferTo(partner) : { ...base, kind: 'transfer', categoryId: null };
     }
+    if (isFxRow(row, account)) {
+      // FX 業者への入金は、FX の口座への資金移動（収支に入れない）
+      const fx = fxAccount(account, ctx);
+      if (fx) return transferTo(fx);
+    }
     if (account.type !== 'credit') {
       // ATM での引き出しは、財布への資金移動（ATM の手数料は除く）
       if (cash && !FEE.test(clean) && (ATM.test(clean) || ATM.test(row.description))) return transferTo(cash);
@@ -989,6 +1015,11 @@ export function suggestTransaction(row: StatementRow, account: Account, ctx: Sug
     return partner
       ? transferFrom(partner)
       : { ...base, kind: 'transfer', categoryId: null, accountId: null, toAccountId: account.id };
+  }
+  if (isFxRow(row, account)) {
+    // FX 業者からの出金は、FX の口座からの資金移動（収支に入れない）
+    const fx = fxAccount(account, ctx);
+    if (fx) return transferFrom(fx);
   }
   if (account.type !== 'credit') {
     // ATM での入金は、財布からの資金移動
@@ -1114,7 +1145,7 @@ export interface RecordFix {
    * memo：メモ・カテゴリを直す、move：カードの口座に移す、remove：消す、mark：明細から取り込んだ印を付ける、
    * rule：決まった店（大学朝食など）のメモ・カテゴリ・立替にそろえる、
    * card：支出として入ったカードの請求（銀行の明細の引き落とし）を、クレジット支払い（カードへの資金移動）にする、
-   * transfer：支出・収入として入ったことら送金を、自分のほかの口座との資金移動にする
+   * transfer：支出・収入として入ったことら送金・FX の入出金を、自分のほかの口座との資金移動にする
    */
   action: 'memo' | 'move' | 'remove' | 'mark' | 'rule' | 'card' | 'transfer';
   patch: Partial<TransactionInput>;
@@ -1191,9 +1222,12 @@ export function recordFixes(
       tx.kind === (out ? 'expense' : 'income') &&
       !tx.advance &&
       !tx.reimbursement &&
-      KOTORA.test(cleanText(row.description))
+      !tx.borrowing &&
+      (KOTORA.test(cleanText(row.description)) || isFxRow(row, account))
     ) {
-      const partner = kotoraPartner(account, { ...ctx, transactions });
+      const partner = KOTORA.test(cleanText(row.description))
+        ? kotoraPartner(account, { ...ctx, transactions })
+        : fxAccount(account, ctx);
       if (partner) {
         const patch: Partial<TransactionInput> = {
           kind: 'transfer',
