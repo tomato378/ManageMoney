@@ -21,6 +21,11 @@ export interface Account {
   balanceCheckedTime?: number | null;
   /** 残高の確認をお願いしたい（残高の無い明細を取り込んだあと） */
   balanceCheckRequested?: boolean;
+  /**
+   * 投資用など、自由には使えないお金の口座か（true なら「自由に使えるお金」に入れない）。
+   * 無い・null のときは種類で決める（証券・暗号資産は投資用、それ以外は自由に使える）
+   */
+  investment?: boolean | null;
 }
 
 /**
@@ -229,6 +234,22 @@ export interface Goal {
   accountId: string | null;
   /** accountId がないときの手入力の現在額 */
   currentAmount: number;
+}
+
+/**
+ * 取り置き：口座の中にあるが、自由には使わないお金（NISA 用・卒業旅行用・ガジェット用など）。
+ * 「自由に使えるお金」から引く。目標額があれば、貯まり具合を出す
+ */
+export interface Reserve {
+  id: string;
+  name: string;
+  /** 今取り置いている額（円） */
+  amount: number;
+  /** 貯めたい額。無ければ null（NISA 用など、貯める先が決まっていないもの） */
+  targetAmount: number | null;
+  /** 期日 YYYY-MM-DD */
+  targetDate: string | null;
+  sortOrder: number;
 }
 
 export interface AppSettings {

@@ -25,6 +25,7 @@ export function AssetTrendCard() {
       goals: data.goals,
       subscriptions: data.subscriptions,
       loans: data.loans,
+      reserves: data.reserves,
       settings: data.settings,
     };
     return assetTrend(appData, date);

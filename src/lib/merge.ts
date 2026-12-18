@@ -98,6 +98,7 @@ export function mergeAppData(base: AppData, local: AppData, remote: AppData): Ap
       }),
     ),
     loans: mergeList(base.loans ?? [], local.loans ?? [], remote.loans ?? []),
+    reserves: mergeList(base.reserves ?? [], local.reserves ?? [], remote.reserves ?? []),
     settings: mergeSettings(base.settings, local.settings, remote.settings),
   };
   return removeDuplicateSubscriptionRecords(removeDuplicateCardPayments(merged));

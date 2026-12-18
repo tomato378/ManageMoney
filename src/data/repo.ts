@@ -99,6 +99,14 @@ export function deleteSubscription(id: string) {
   update((d) => state.deleteSubscription(d, id));
 }
 
+export function saveReserve(reserve: Parameters<typeof state.saveReserve>[1]) {
+  update((d) => state.saveReserve(d, reserve));
+}
+
+export function deleteReserve(id: string) {
+  update((d) => state.deleteReserve(d, id));
+}
+
 export function saveLoan(loan: Parameters<typeof state.saveLoan>[1]) {
   update((d) => state.saveLoan(d, loan));
 }

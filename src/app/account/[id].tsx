@@ -43,6 +43,10 @@ export default function AccountEditScreen() {
   const [type, setType] = useState<AccountType>(
     existing?.type ?? (ACCOUNT_TYPES.some((t) => t.type === initialType) ? initialType! : 'bank'),
   );
+  // 自由に使えるお金に入れるか：auto＝種類で決める（証券・暗号資産は入れない）、invest＝入れない、free＝入れる
+  const [useKind, setUseKind] = useState<'auto' | 'invest' | 'free'>(
+    existing?.investment === true ? 'invest' : existing?.investment === false ? 'free' : 'auto',
+  );
   const [balanceText, setBalanceText] = useState(existing ? String(existing.balance) : '');
   const [autoPay, setAutoPay] = useState(!!billing);
   const [closingText, setClosingText] = useState(String(billing?.closingDay ?? 31));
@@ -101,6 +105,7 @@ export default function AccountEditScreen() {
       sortOrder: existing?.sortOrder ?? accounts.length,
       archived: false,
       billing: nextBilling,
+      investment: useKind === 'invest' ? true : useKind === 'free' ? false : null,
       // 新しく作ったときと残高を書き換えたときは、今日・今の時点の残高にする（それより前の取引は残高を動かさない）
       ...(!existing || existing.balance !== balance
         ? { balanceCheckedAt: today(), balanceCheckedTime: currentTime(), balanceCheckRequested: false }
@@ -173,6 +178,18 @@ export default function AccountEditScreen() {
           </Text>
         )}
       </Field>
+      {type !== 'credit' ? (
+        <Field label="自由に使えるお金に">
+          <ChipRow>
+            <Chip label="自動（種類で決める）" selected={useKind === 'auto'} onPress={() => setUseKind('auto')} />
+            <Chip label="入れない（投資用）" selected={useKind === 'invest'} onPress={() => setUseKind('invest')} />
+            <Chip label="入れる" selected={useKind === 'free'} onPress={() => setUseKind('free')} />
+          </ChipRow>
+          <Text style={styles.hint}>
+            円定期・ハイパー預金など、投資のために置いているお金は「入れない」にします。総資産には入ったままです。自動のときは、証券・暗号資産が投資用になります。
+          </Text>
+        </Field>
+      ) : null}
       {existing && (existing.type === 'securities' || existing.type === 'crypto') ? (
         <PerformanceCard account={existing} />
       ) : null}

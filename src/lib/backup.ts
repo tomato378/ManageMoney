@@ -38,6 +38,7 @@ export function normalizeData(value: unknown): AppData | null {
     goals: value.goals as AppData['goals'],
     subscriptions: Array.isArray(value.subscriptions) ? (value.subscriptions as AppData['subscriptions']) : undefined,
     loans: Array.isArray(value.loans) ? (value.loans as AppData['loans']) : undefined,
+    reserves: Array.isArray(value.reserves) ? (value.reserves as AppData['reserves']) : undefined,
     settings: settings as Partial<AppData['settings']>,
   });
 }

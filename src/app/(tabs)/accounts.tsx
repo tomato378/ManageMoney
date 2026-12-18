@@ -13,6 +13,8 @@ import { ACCOUNT_TYPES, PAYMENT_METHOD_KINDS, paymentMethodKindLabel } from '@/l
 import { Amount, Card, Empty, Fab, IconBadge, Row, Screen, SectionTitle, TextLink } from '@/ui/components';
 import { confirmAsync, notify } from '@/ui/dialog';
 import { AssetTrendCard } from '@/ui/AssetTrend';
+import { FreeMoneyCard } from '@/ui/FreeMoneyCard';
+import { isInvestment } from '@/lib/free';
 import { colors, spacing } from '@/ui/theme';
 
 export default function AccountsScreen() {
@@ -53,6 +55,8 @@ export default function AccountsScreen() {
           <Amount value={totalAssets(accounts)} size={28} />
         </Card>
 
+        {accounts.length > 0 ? <FreeMoneyCard /> : null}
+
         {accounts.length > 0 ? <AssetTrendCard /> : null}
 
         {accounts.length === 0 ? <Empty message="右下の＋から口座を追加しましょう" /> : null}
@@ -69,7 +73,11 @@ export default function AccountsScreen() {
                   left={<IconBadge icon={t.icon} color={colors.primary} />}
                   title={a.name}
                   subtitle={
-                    [billingLine(a.id), balanceCheckReason(a, accounts, today()) ? '残高の確認待ち' : null]
+                    [
+                      billingLine(a.id),
+                      isInvestment(a) ? '投資用（自由なお金に入れない）' : null,
+                      balanceCheckReason(a, accounts, today()) ? '残高の確認待ち' : null,
+                    ]
                       .filter(Boolean)
                       .join('・') || undefined
                   }

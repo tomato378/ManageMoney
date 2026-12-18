@@ -326,6 +326,7 @@ export default function ImportScreen() {
       goals: data.goals,
       subscriptions: data.subscriptions,
       loans: data.loans,
+      reserves: data.reserves,
       settings: data.settings,
     };
     const simulated = state.importTransactions(

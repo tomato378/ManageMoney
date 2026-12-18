@@ -19,6 +19,7 @@ import {
   type CardBilling,
   type Category,
   type Goal,
+  type Reserve,
   type Loan,
   type LoanMonth,
   type LoanRepayment,
@@ -40,6 +41,8 @@ export interface AppData {
   subscriptions: Subscription[];
   /** 借金（総資産・収支には入れない） */
   loans: Loan[];
+  /** 取り置き（自由に使えるお金から引く） */
+  reserves: Reserve[];
   settings: AppSettings;
 }
 
@@ -60,6 +63,7 @@ export function seedData(): AppData {
     goals: [],
     subscriptions: [],
     loans: [],
+    reserves: [],
     settings: {
       ...DEFAULT_SETTINGS,
       quickCategoryIds: [...DEFAULT_SETTINGS.quickCategoryIds],
@@ -218,10 +222,11 @@ export function archivePaymentMethod(data: AppData, id: string): AppData {
   };
 }
 
-type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions' | 'loans'> & {
+type LegacyData = Omit<AppData, 'paymentMethods' | 'settings' | 'subscriptions' | 'loans' | 'reserves'> & {
   paymentMethods?: PaymentMethod[];
   subscriptions?: Subscription[];
   loans?: Loan[];
+  reserves?: Reserve[];
   settings: Partial<AppSettings> & { defaultAccountId?: string | null };
 };
 
@@ -235,12 +240,14 @@ export function migratePaymentMethods(data: LegacyData): AppData {
   const { defaultAccountId, ...settings } = data.settings;
   const subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
   const loans = Array.isArray(data.loans) ? data.loans : [];
+  const reserves = Array.isArray(data.reserves) ? data.reserves : [];
   if (Array.isArray(data.paymentMethods)) {
     return {
       ...data,
       paymentMethods: data.paymentMethods,
       subscriptions,
       loans,
+      reserves,
       settings: { ...DEFAULT_SETTINGS, ...settings },
     };
   }
@@ -267,6 +274,7 @@ export function migratePaymentMethods(data: LegacyData): AppData {
     paymentMethods: methods,
     subscriptions,
     loans,
+    reserves,
     settings: { ...DEFAULT_SETTINGS, ...settings, defaultPaymentMethodId: defaultMethod?.id ?? null },
   };
 }
@@ -775,6 +783,17 @@ export function settleCardPayments(
     };
   }
   return { data: next, created };
+}
+
+// ---- 取り置き（自由に使えるお金から引く） ----
+
+export function saveReserve(data: AppData, reserve: WithOptionalId<Reserve>): AppData {
+  const reserves = data.reserves ?? [];
+  return { ...data, reserves: upsert(reserves, { ...reserve, id: reserve.id ?? newId() }) };
+}
+
+export function deleteReserve(data: AppData, id: string): AppData {
+  return { ...data, reserves: (data.reserves ?? []).filter((r) => r.id !== id) };
 }
 
 // ---- 借金（総資産・収支には入れない） ----

@@ -10,6 +10,7 @@ import type {
   Goal,
   Loan,
   PaymentMethod,
+  Reserve,
   Subscription,
   Transaction,
 } from '@/types';
@@ -37,6 +38,8 @@ interface DataState {
   subscriptions: Subscription[];
   /** 借金（総資産・収支には入れない。並び順どおり） */
   loans: Loan[];
+  /** 取り置き（自由に使えるお金から引く。並び順どおり） */
+  reserves: Reserve[];
   settings: AppSettings;
   /** 今日（YYYY-MM-DD。開いたまま日付が変わったら更新） */
   today: string;
@@ -110,6 +113,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       goals: data.goals,
       subscriptions: [...data.subscriptions].sort((a, b) => a.sortOrder - b.sortOrder),
       loans: [...(data.loans ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
+      reserves: [...(data.reserves ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
       settings: data.settings,
       today,
       thisMonth,

@@ -19,6 +19,7 @@ import { formatYen } from '@/lib/money';
 import { Amount, Card, Empty, Fab, Screen, SectionTitle, TextLink } from '@/ui/components';
 import type { Category } from '@/types';
 import { BudgetRow, GoalRow, TransactionRow } from '@/ui/rows';
+import { FreeMoneyHero } from '@/ui/FreeMoneyCard';
 import { TaskList } from '@/ui/TaskList';
 import { colors, spacing } from '@/ui/theme';
 
@@ -87,6 +88,7 @@ export default function HomeScreen() {
           <Amount value={totalAssets(accounts)} size={32} color="#FFFFFF" />
           <Text style={styles.heroCaption}>{accounts.length}口座</Text>
         </Card>
+        <FreeMoneyHero />
 
         <Card>
           <View style={styles.quickRow}>
