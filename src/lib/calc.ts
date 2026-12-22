@@ -1,5 +1,5 @@
 import type { Account, AccountType, Budget, Category, Goal, Transaction, TransactionInput } from '@/types';
-import { monthsUntil } from './date';
+import { addMonths, monthOf, monthsUntil } from './date';
 
 type BalanceAffecting = Pick<TransactionInput, 'kind' | 'amount' | 'accountId' | 'toAccountId'>;
 
@@ -75,6 +75,22 @@ export function summarizeTransactions(txs: Transaction[]): MonthSummary {
     else if (tx.kind === 'expense') expense += householdAmount(tx);
   }
   return { income, expense, net: income - expense };
+}
+
+export interface MonthlySummary extends MonthSummary {
+  month: string;
+}
+
+/** end（YYYY-MM）までの count か月の、月ごとの収入・支出・差額（家計簿の金額。古い月が先） */
+export function monthlySummaries(txs: Transaction[], end: string, count = 12): MonthlySummary[] {
+  const months = Array.from({ length: count }, (_, i) => addMonths(end, i - (count - 1)));
+  const byMonth = new Map<string, Transaction[]>();
+  for (const tx of txs) {
+    const m = monthOf(tx.date);
+    if (m < months[0] || m > end) continue;
+    byMonth.set(m, [...(byMonth.get(m) ?? []), tx]);
+  }
+  return months.map((month) => ({ month, ...summarizeTransactions(byMonth.get(month) ?? []) }));
 }
 
 export interface CategoryTotal {

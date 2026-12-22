@@ -4,6 +4,7 @@ import {
   budgetStatuses,
   expenseByCategory,
   goalProgress,
+  monthlySummaries,
   overallBudgetRemaining,
   summarizeTransactions,
   totalAssets,
@@ -181,5 +182,44 @@ describe('goalProgress', () => {
 
   it('期日を過ぎていたら残り全額', () => {
     expect(goalProgress(goal, [], '2027-02-01').monthlyNeeded).toBe(90000);
+  });
+});
+
+describe('monthlySummaries（月ごとの収入・支出・差額）', () => {
+  const m = (date: string, kind: 'income' | 'expense', amount: number, extra: Partial<Transaction> = {}) =>
+    tx({ id: `${date}${kind}${amount}`, date, kind, amount, accountId: 'a', ...extra });
+
+  it('end までの 12 か月を、古い月から並べて収入・支出・差額を出す。記録のない月は 0', () => {
+    const list = monthlySummaries(
+      [
+        m('2026-12-01', 'income', 200000),
+        m('2026-12-05', 'expense', 50000),
+        m('2026-11-30', 'expense', 80000),
+        m('2025-12-31', 'income', 1),
+      ],
+      '2026-12',
+    );
+    expect(list).toHaveLength(12);
+    expect(list[0].month).toBe('2026-01');
+    expect(list[11]).toEqual({ month: '2026-12', income: 200000, expense: 50000, net: 150000 });
+    expect(list[10]).toEqual({ month: '2026-11', income: 0, expense: 80000, net: -80000 });
+    expect(list[0]).toEqual({ month: '2026-01', income: 0, expense: 0, net: 0 });
+    // 12 か月より前の取引は入らない
+    expect(list.reduce((s, m) => s + m.income, 0)).toBe(200000);
+  });
+
+  it('特別な収入・支出と、借りたお金・立替の回収は入らない（家計簿の金額）', () => {
+    const list = monthlySummaries(
+      [
+        m('2026-12-01', 'income', 100000),
+        m('2026-12-02', 'income', 1100000, { special: true }),
+        m('2026-12-03', 'income', 260000, { borrowing: { loanId: 'l' } }),
+        m('2026-12-04', 'expense', 702000, { special: true }),
+        m('2026-12-05', 'expense', 3000),
+      ],
+      '2026-12',
+      1,
+    );
+    expect(list).toEqual([{ month: '2026-12', income: 100000, expense: 3000, net: 97000 }]);
   });
 });

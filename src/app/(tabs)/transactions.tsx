@@ -5,8 +5,15 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { PieChart } from 'react-native-gifted-charts';
 
 import { useData, useMonthTransactions } from '@/data/DataProvider';
-import { cardPaymentTotals, expenseByCategory, specialTotals, summarizeTransactions } from '@/lib/calc';
-import { addMonths, formatDate, formatMonth, monthOf } from '@/lib/date';
+import {
+  cardPaymentTotals,
+  expenseByCategory,
+  monthlySummaries,
+  specialTotals,
+  summarizeTransactions,
+  type MonthlySummary,
+} from '@/lib/calc';
+import { addMonths, formatDate, formatMonth } from '@/lib/date';
 import { isUnfilled } from '@/lib/defaults';
 import { formatYen } from '@/lib/money';
 import type { Account, Category, Transaction } from '@/types';
@@ -30,7 +37,7 @@ export default function TransactionsScreen() {
   const { thisMonth, accounts, categories, transactions } = useData();
   const [month, setMonth] = useState(thisMonth);
   const txs = useMonthTransactions(month);
-  const trend = monthlyExpenses(transactions, trendEnd(month, thisMonth));
+  const trend = monthlySummaries(transactions, trendEnd(month, thisMonth));
 
   return (
     <View style={styles.flex}>
@@ -71,34 +78,36 @@ function trendEnd(month: string, thisMonth: string): string {
   return month < addMonths(end, -11) ? addMonths(month, 11) : end;
 }
 
-/** end までの 12 か月の、月ごとの支出（家計簿の金額） */
-function monthlyExpenses(transactions: Transaction[], end: string): { month: string; expense: number }[] {
-  const months = Array.from({ length: 12 }, (_, i) => addMonths(end, i - 11));
-  const byMonth = new Map<string, Transaction[]>();
-  for (const tx of transactions) {
-    const m = monthOf(tx.date);
-    if (m < months[0] || m > end) continue;
-    byMonth.set(m, [...(byMonth.get(m) ?? []), tx]);
-  }
-  return months.map((m) => ({ month: m, expense: summarizeTransactions(byMonth.get(m) ?? []).expense }));
-}
-
-/** 月ごとの支出の棒グラフ。棒を押すとその月を表示する */
+/** 月ごとの収入・支出（棒を 2 本ずつ並べる）と、差額を月ごとに一覧にしたもの。月を押すとその月を表示する */
 function MonthlyBars({
   trend,
   month,
   onSelect,
 }: {
-  trend: { month: string; expense: number }[];
+  trend: MonthlySummary[];
   month: string;
   onSelect: (month: string) => void;
 }) {
-  const max = Math.max(...trend.map((t) => t.expense), 1);
-  const withData = trend.filter((t) => t.expense > 0);
-  const average = withData.length > 0 ? Math.round(withData.reduce((s, t) => s + t.expense, 0) / withData.length) : 0;
+  const max = Math.max(...trend.flatMap((t) => [t.income, t.expense]), 1);
+  const total = trend.reduce((sum, t) => ({ income: sum.income + t.income, expense: sum.expense + t.expense }), {
+    income: 0,
+    expense: 0,
+  });
+  // 新しい月が上
+  const rows = [...trend].reverse();
   return (
     <Card>
-      <SectionTitle title="月ごとの支出" />
+      <SectionTitle title="月ごとの収支" />
+      <View style={styles.legendBar}>
+        <View style={styles.legendRow}>
+          <View style={[styles.legendDot, { backgroundColor: colors.income }]} />
+          <Text style={styles.label}>収入</Text>
+        </View>
+        <View style={styles.legendRow}>
+          <View style={[styles.legendDot, { backgroundColor: colors.expense }]} />
+          <Text style={styles.label}>支出</Text>
+        </View>
+      </View>
       <View style={styles.bars}>
         {trend.map((t) => {
           const selected = t.month === month;
@@ -108,15 +117,25 @@ function MonthlyBars({
               style={styles.barColumn}
               onPress={() => onSelect(t.month)}
               accessibilityRole="button"
-              accessibilityLabel={`${formatMonth(t.month)}の支出 ${formatYen(t.expense)}`}
+              accessibilityLabel={`${formatMonth(t.month)}のグラフ 収入 ${formatYen(t.income)} 支出 ${formatYen(t.expense)}`}
             >
               <View style={styles.barArea}>
-                <View
-                  style={[
-                    styles.bar,
-                    { height: `${(t.expense / max) * 100}%`, backgroundColor: selected ? colors.expense : '#FCA5A5' },
-                  ]}
-                />
+                <View style={styles.barPair}>
+                  <View
+                    style={[
+                      styles.bar,
+                      styles.barHalf,
+                      { height: `${(t.income / max) * 100}%`, backgroundColor: selected ? colors.income : '#86EFAC' },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.bar,
+                      styles.barHalf,
+                      { height: `${(t.expense / max) * 100}%`, backgroundColor: selected ? colors.expense : '#FCA5A5' },
+                    ]}
+                  />
+                </View>
               </View>
               <Text style={[styles.barLabel, selected && styles.barLabelSelected]}>
                 {Number(t.month.slice(5, 7))}月
@@ -125,10 +144,60 @@ function MonthlyBars({
           );
         })}
       </View>
-      <Text style={styles.trendNote}>
-        {formatMonth(month)}：{formatYen(trend.find((t) => t.month === month)?.expense ?? 0)}
-        {average > 0 ? `（記録のある月の平均 ${formatYen(average)}）` : ''}
-      </Text>
+
+      <View style={styles.tableHeader}>
+        <Text style={[styles.cellMonth, styles.th]}>月</Text>
+        <Text style={[styles.cell, styles.th]}>収入</Text>
+        <Text style={[styles.cell, styles.th]}>支出</Text>
+        <Text style={[styles.cell, styles.th]}>差額</Text>
+      </View>
+      {rows.map((t) => {
+        const net = t.income - t.expense;
+        const empty = t.income === 0 && t.expense === 0;
+        return (
+          <Pressable
+            key={t.month}
+            onPress={() => onSelect(t.month)}
+            accessibilityRole="button"
+            accessibilityLabel={`${formatMonth(t.month)} 収入 ${formatYen(t.income)} 支出 ${formatYen(t.expense)} 差額 ${formatYen(net)}`}
+            style={[styles.tableRow, t.month === month && styles.tableRowSelected]}
+          >
+            <Text style={[styles.cellMonth, t.month === month && styles.barLabelSelected]}>
+              {t.month.slice(0, 4)}/{Number(t.month.slice(5, 7))}
+            </Text>
+            <Text style={[styles.cell, { color: empty ? colors.subText : colors.income }]}>{formatYen(t.income)}</Text>
+            <Text style={[styles.cell, { color: empty ? colors.subText : colors.expense }]}>
+              {formatYen(t.expense)}
+            </Text>
+            <Text
+              style={[
+                styles.cell,
+                styles.cellNet,
+                { color: empty ? colors.subText : net < 0 ? colors.expense : colors.text },
+              ]}
+            >
+              {net > 0 ? '+' : ''}
+              {formatYen(net)}
+            </Text>
+          </Pressable>
+        );
+      })}
+      <View style={[styles.tableRow, styles.tableTotal]}>
+        <Text style={[styles.cellMonth, styles.th]}>12か月計</Text>
+        <Text style={[styles.cell, { color: colors.income }]}>{formatYen(total.income)}</Text>
+        <Text style={[styles.cell, { color: colors.expense }]}>{formatYen(total.expense)}</Text>
+        <Text
+          style={[
+            styles.cell,
+            styles.cellNet,
+            { color: total.income - total.expense < 0 ? colors.expense : colors.text },
+          ]}
+        >
+          {total.income - total.expense > 0 ? '+' : ''}
+          {formatYen(total.income - total.expense)}
+        </Text>
+      </View>
+      <Text style={styles.trendNote}>特別な支出・収入と、借りたお金・立替の回収は入っていません。</Text>
     </Card>
   );
 }
@@ -213,7 +282,7 @@ function MonthDetail({
               {`全部込みの差額 ${formatYen(summary.net + special.income - special.expense)}`}
             </Text>
             <Text style={styles.cardPayment}>
-              特別な支出・収入は口座の残高と総資産には入りますが、普段の収支・カテゴリの内訳・予算・月ごとの支出には入れていません。
+              特別な支出・収入は口座の残高と総資産には入りますが、普段の収支・カテゴリの内訳・予算・月ごとの収支には入れていません。
             </Text>
           </View>
         ) : null}
@@ -349,6 +418,27 @@ const styles = StyleSheet.create({
   barColumn: { flex: 1, alignItems: 'center', gap: 4, height: '100%' },
   barArea: { flex: 1, width: '100%', justifyContent: 'flex-end' },
   bar: { width: '100%', borderTopLeftRadius: 3, borderTopRightRadius: 3, minHeight: 1 },
+  barPair: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', gap: 1 },
+  barHalf: { flex: 1, width: undefined },
+  legendBar: { flexDirection: 'row', gap: spacing.md },
+  tableHeader: {
+    flexDirection: 'row',
+    paddingTop: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 2, borderRadius: 6 },
+  tableRowSelected: { backgroundColor: '#EFF6FF' },
+  tableTotal: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    borderRadius: 0,
+    marginTop: 2,
+  },
+  th: { fontSize: 11, fontWeight: '600', color: colors.subText },
+  cellMonth: { width: 62, fontSize: 12, color: colors.text, fontVariant: ['tabular-nums'] },
+  cell: { flex: 1, textAlign: 'right', fontSize: 12, color: colors.text, fontVariant: ['tabular-nums'] },
+  cellNet: { fontWeight: '700' },
   barLabel: { fontSize: 10, color: colors.subText },
   barLabelSelected: { color: colors.text, fontWeight: '700' },
   trendNote: { fontSize: 12, color: colors.subText },
